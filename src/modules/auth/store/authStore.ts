@@ -113,9 +113,11 @@ export const useAuthStore = defineStore('auth', () => {
   async function forgotPassword(payload: { email: string }) {
     try {
       const response = await apiClient.post<{ message: string; email: string }>(
-        'auth/forgot-password',
+        '/auth/forgot-password',
         payload,
       )
+      alert(`-${response.config.baseURL}-`)
+      
       return response.data
     } catch (error) {
       console.error('Forgot password request failed:', error)
@@ -125,7 +127,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function enableMfa() {
     try {
-      const response = await apiClient.post<{ qrCode: string; secret: string }>('auth/mfa/enable')
+      const response = await apiClient.post<{ qrCode: string; secret: string }>('/auth/mfa/enable')
       return response.data
     } catch (error) {
       console.error('MFA Enable failed:', error)
@@ -134,6 +136,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function register(payload: any) {
+      alert("-1-")
+
     const response = await apiClient.post<any>('/auth/register', payload)
     const inner = response.data.data  // ✅
     setSession({ ...inner, email: inner.email || payload.email })
@@ -141,7 +145,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function verifyMfa(code: string) {
-    const response = await apiClient.post<any>('auth/mfa/verify', { code, email: email.value })
+    const response = await apiClient.post<any>('/auth/mfa/verify', { code, email: email.value })
     const inner = response.data.data  // ✅
     setSession(inner)
     return inner
@@ -154,7 +158,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function disableMfa(code: string) {
     try {
-      const response = await apiClient.post<{ message: string }>('auth/mfa/disable', { code })
+      const response = await apiClient.post<{ message: string }>('/auth/mfa/disable', { code })
       mfaEnabled.value = false
       localStorage.setItem('auth_mfa_enabled', 'false')
       return response.data
@@ -171,7 +175,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function verifyPayment(payload: any) {
     try {
-      const response = await apiClient.post('auth/payment/verify', payload)
+      const response = await apiClient.post('/auth/payment/verify', payload)
       return response.data
     } catch (error) {
       console.error('Payment verification failed:', error)

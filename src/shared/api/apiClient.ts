@@ -13,6 +13,8 @@ const apiClient = axios.create({
 // Request Interceptor: Dynamic routing based on service name
 apiClient.interceptors.request.use(
   async (config) => {
+    // alert(config)
+    console.log(config)
     if (config.url && config.url.startsWith('/') && !config.url.startsWith('//')) {
       const serviceName = config.url.split('/')[1] || 'default'
       const base = await featureFlags.getServiceUrl(serviceName)

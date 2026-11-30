@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+    loadStripe,
+    type Stripe,
+    type StripeElements,
+    type StripeCardNumberElement,
+    type StripeCardExpiryElement,
+    type StripeCardCvcElement
+} from '@stripe/stripe-js'
 import { useAuthStore } from '@/modules/auth/store/authStore'
 import { useToastStore } from '@/shared/store/toastStore'
 import PublicNavbar from '@/shared/components/PublicNavbar.vue'
@@ -14,18 +22,150 @@ const isLoading = ref(false)
 // Payment method tab: 'card' | 'mpesa'
 const activeTab = ref<'card' | 'mpesa'>('card')
 
+// ─────────────────────────────────────────────
+// CARD (Stripe)
+// Raw card data never touches Vue state: it lives inside Stripe's iframes.
+// ─────────────────────────────────────────────
 const cardForm = reactive<Record<string, string>>({
     cardholderName: '',
-    cardNumber: '',
-    expirationMonth: '',
-    expirationYear: '',
-    cvv: '',
     address: '',
     city: '',
     state: '',
     zipCode: ''
 })
 
+const addressFields = [
+    { key: 'city', label: 'City' },
+    { key: 'state', label: 'State / Region' },
+    { key: 'zipCode', label: 'Zip / Postal Code' }
+]
+
+let stripe: Stripe | null = null
+let elements: StripeElements | null = null
+let cardNumberEl: StripeCardNumberElement | null = null
+let cardExpiryEl: StripeCardExpiryElement | null = null
+let cardCvcEl: StripeCardCvcElement | null = null
+
+const stripeReady = ref(false)
+const cardError = ref('')
+const focused = ref<'' | 'number' | 'expiry' | 'cvc'>('')
+const complete = reactive({ number: false, expiry: false, cvc: false })
+
+const cardComplete = computed(() => complete.number && complete.expiry && complete.cvc)
+
+onMounted(async () => {
+    try {
+        stripe = await loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY)
+    } catch {
+        stripe = null
+    }
+
+    if (!stripe) {
+        toastStore.addToast('Could not load payment provider', 'error')
+        return
+    }
+
+    elements = stripe.elements({
+        fonts: [{ cssSrc: 'https://fonts.googleapis.com/css2?family=Urbanist:wght@700' }]
+    })
+
+    const style = {
+        base: {
+            fontFamily: 'Urbanist, sans-serif',
+            fontWeight: '700',
+            fontSize: '16px',
+            color: '#16191f',
+            '::placeholder': { color: '#879196' }
+        },
+        invalid: { color: '#d13212' }
+    }
+
+    cardNumberEl = elements.create('cardNumber', { style, showIcon: true })
+    cardExpiryEl = elements.create('cardExpiry', { style })
+    cardCvcEl = elements.create('cardCvc', { style })
+
+    // Mount points exist in the DOM because the card form uses v-show
+    await nextTick()
+    cardNumberEl.mount('#card-number')
+    cardExpiryEl.mount('#card-expiry')
+    cardCvcEl.mount('#card-cvc')
+
+    const wire = (el: StripeCardNumberElement | StripeCardExpiryElement | StripeCardCvcElement, key: 'number' | 'expiry' | 'cvc') => {
+        el.on('focus', () => (focused.value = key))
+        el.on('blur', () => (focused.value = ''))
+        el.on('change', (e: any) => {
+            complete[key] = e.complete
+            cardError.value = e.error?.message ?? ''
+        })
+    }
+    wire(cardNumberEl, 'number')
+    wire(cardExpiryEl, 'expiry')
+    wire(cardCvcEl, 'cvc')
+
+    stripeReady.value = true
+})
+
+onBeforeUnmount(() => {
+    cardNumberEl?.destroy()
+    cardExpiryEl?.destroy()
+    cardCvcEl?.destroy()
+})
+
+const handleCardSubmit = async () => {
+    if (isLoading.value || !stripe || !cardNumberEl) return
+
+    if (!cardComplete.value) {
+        cardError.value = 'Please complete your card details.'
+        return
+    }
+
+    isLoading.value = true
+    cardError.value = ''
+
+    try {
+        // 1. Ask the backend for a SetupIntent
+        const { data } = await apiClient.post('/auth/billing/card/setup-intent')
+
+        // 2. Card data goes directly from Stripe's iframe to Stripe
+        const result = await stripe.confirmCardSetup(data.clientSecret, {
+            payment_method: {
+                card: cardNumberEl,
+                billing_details: {
+                    name: cardForm.cardholderName,
+                    address: {
+                        line1: cardForm.address,
+                        city: cardForm.city,
+                        state: cardForm.state,
+                        postal_code: cardForm.zipCode
+                    }
+                }
+            }
+        })
+
+        if (result.error) {
+            throw new Error(result.error.message)
+        }
+
+        // 3. Backend re-fetches the SetupIntent from Stripe, verifies it and saves the pm_... ID
+        await apiClient.post('/billing/card/confirm', {
+            setupIntentId: result.setupIntent.id
+        })
+
+        authStore.completeRegistration()
+        toastStore.addToast('Payment method saved successfully', 'success')
+        router.push('/dashboard')
+    } catch (err: any) {
+        const message = err.response?.data?.message ?? err.message ?? 'Card verification failed. Please check your details.'
+        cardError.value = message
+        toastStore.addToast(message, 'error')
+    } finally {
+        isLoading.value = false
+    }
+}
+
+// ─────────────────────────────────────────────
+// M-PESA (still a placeholder flow)
+// ─────────────────────────────────────────────
 const mpesaForm = reactive({
     phone: '',
     name: ''
@@ -35,18 +175,10 @@ const mpesaForm = reactive({
 const stkSent = ref(false)
 const stkConfirmed = ref(false)
 
-const formatCardNumber = (e: Event) => {
-    const input = e.target as HTMLInputElement
-    let value = input.value.replace(/\D/g, '')
-    value = value.substring(0, 16)
-    const sections = value.match(/.{1,4}/g)
-    cardForm.cardNumber = sections ? sections.join(' ') : value
-}
-
 const formatMpesaPhone = (e: Event) => {
     const input = e.target as HTMLInputElement
     let value = input.value.replace(/\D/g, '')
-    // Normalize: strip leading 0 or 254 prefix
+    // Normalize: strip leading 254 or 0 prefix
     if (value.startsWith('254')) value = value.substring(3)
     if (value.startsWith('0')) value = value.substring(1)
     value = value.substring(0, 9)
@@ -69,11 +201,11 @@ const sendStkPush = async () => {
     if (isLoading.value) return
     isLoading.value = true
     stkConfirmed.value = false
- 
+
     try {
         await apiClient.post('/billing/mpesa/stk-push', {
             phone: normalizedPhone.value,
-            accountName: mpesaForm.name,
+            accountName: mpesaForm.name
         })
         stkSent.value = true
         toastStore.addToast('STK push sent — check your phone', 'success')
@@ -84,7 +216,9 @@ const sendStkPush = async () => {
         isLoading.value = false
     }
 }
- 
+
+// TODO: replace with real server-side confirmation (Daraja callback / status polling).
+// This currently just waits 1 second and succeeds.
 const confirmMpesa = () => {
     if (isLoading.value) return
     isLoading.value = true
@@ -97,38 +231,12 @@ const confirmMpesa = () => {
     }, 1000)
 }
 
-
-const handleCardSubmit = async () => {
-    if (isLoading.value) return
-    isLoading.value = true
- 
-    try {
-        await apiClient.post('/billing/card', {
-            cardholderName: cardForm.cardholderName,
-            cardNumber: cardForm.cardNumber.replace(/\s/g, '') || '4111111111111111',
-            expirationMonth: cardForm.expirationMonth,
-            expirationYear: cardForm.expirationYear,
-            cvv: cardForm.cvv || '123',
-            address: cardForm.address,
-            city: cardForm.city,
-            state: cardForm.state,
-            zipCode: cardForm.zipCode,
-        })
-        authStore.completeRegistration()
-        toastStore.addToast('Payment method verified successfully', 'success')
-        router.push('/dashboard')
-    } catch (err: any) {
-        const message = err.response?.data?.message ?? 'Card verification failed. Please check your details.'
-        toastStore.addToast(message, 'error')
-    } finally {
-        isLoading.value = false
-    }
+const switchTab = (tab: 'card' | 'mpesa') => {
+    activeTab.value = tab
+    stkSent.value = false
+    stkConfirmed.value = false
+    cardError.value = ''
 }
- 
-
-const months = Array.from({ length: 12 }, (_, i) => (i + 1).toString().padStart(2, '0'))
-const currentYear = new Date().getFullYear()
-const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
 </script>
 
 <template>
@@ -217,7 +325,7 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3"
                                 d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                         </svg>
-                        256-bit AES Encryption
+                        Secured by Stripe
                     </div>
                 </div>
 
@@ -228,14 +336,12 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                         <!-- ── Tab Switcher ── -->
                         <div class="flex border-b-2 border-[#232f3e]">
                             <!-- Card Tab -->
-                            <button type="button" @click="activeTab = 'card'; stkSent = false; stkConfirmed = false"
-                                :class="[
-                                    'relative flex-1 flex items-center justify-center gap-3 px-8 py-5 transition-all duration-200 group',
-                                    activeTab === 'card'
-                                        ? 'bg-[#ff9900] text-white'
-                                        : 'bg-white text-[#545b64] hover:bg-[#fafafa]'
-                                ]">
-                                <!-- Active left-edge bar -->
+                            <button type="button" @click="switchTab('card')" :class="[
+                                'relative flex-1 flex items-center justify-center gap-3 px-8 py-5 transition-all duration-200 group',
+                                activeTab === 'card'
+                                    ? 'bg-[#ff9900] text-white'
+                                    : 'bg-white text-[#545b64] hover:bg-[#fafafa]'
+                            ]">
                                 <div v-if="activeTab === 'card'"
                                     class="absolute left-0 top-0 h-full w-1 bg-[#ec7211]"></div>
                                 <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
@@ -250,7 +356,6 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                     </p>
                                     <p class="text-sm font-black uppercase tracking-widest mt-1">Credit / Debit Card</p>
                                 </div>
-                                <!-- Active underline indicator -->
                                 <div v-if="activeTab === 'card'"
                                     class="absolute bottom-0 left-0 right-0 h-0.5 bg-white/40"></div>
                             </button>
@@ -259,16 +364,14 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                             <div class="w-px bg-[#232f3e]"></div>
 
                             <!-- M-Pesa Tab -->
-                            <button type="button" @click="activeTab = 'mpesa'; stkSent = false; stkConfirmed = false"
-                                :class="[
-                                    'relative flex-1 flex items-center justify-center gap-3 px-8 py-5 transition-all duration-200',
-                                    activeTab === 'mpesa'
-                                        ? 'bg-[#00a651] text-white'
-                                        : 'bg-white text-[#545b64] hover:bg-[#fafafa]'
-                                ]">
+                            <button type="button" @click="switchTab('mpesa')" :class="[
+                                'relative flex-1 flex items-center justify-center gap-3 px-8 py-5 transition-all duration-200',
+                                activeTab === 'mpesa'
+                                    ? 'bg-[#00a651] text-white'
+                                    : 'bg-white text-[#545b64] hover:bg-[#fafafa]'
+                            ]">
                                 <div v-if="activeTab === 'mpesa'"
                                     class="absolute left-0 top-0 h-full w-1 bg-[#007a3d]"></div>
-                                <!-- M-Pesa phone icon -->
                                 <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
                                     stroke-width="2.5">
                                     <path stroke-linecap="round" stroke-linejoin="round"
@@ -292,7 +395,6 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                             <!-- Panel header -->
                             <div class="mb-12 flex items-center justify-between border-b-2 border-[#eaeded] pb-8">
                                 <div class="flex items-center gap-6">
-                                    <!-- Icon changes with tab -->
                                     <div :class="[
                                         'w-14 h-14 border-2 border-[#232f3e] flex items-center justify-center transition-colors duration-300',
                                         activeTab === 'mpesa' ? 'bg-[#00a651]/10' : 'bg-[#fafafa]'
@@ -333,9 +435,9 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                             </div>
 
                             <!-- ═══════════════════════════════════════ -->
-                            <!-- CARD FORM                              -->
+                            <!-- CARD FORM (v-show so Stripe elements stay mounted) -->
                             <!-- ═══════════════════════════════════════ -->
-                            <form v-if="activeTab === 'card'" @submit.prevent="handleCardSubmit"
+                            <form v-show="activeTab === 'card'" @submit.prevent="handleCardSubmit"
                                 class="space-y-12">
                                 <!-- Card Details -->
                                 <div class="space-y-8">
@@ -347,7 +449,7 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                             <label
                                                 class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1">Cardholder
                                                 Name</label>
-                                            <input v-model="cardForm.cardholderName" type="text"
+                                            <input v-model="cardForm.cardholderName" type="text" required
                                                 class="w-full bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold placeholder-[#879196] focus:outline-none focus:border-[#ff9900] transition-all rounded-none uppercase"
                                                 placeholder="ALEXANDER PIERCE">
                                         </div>
@@ -355,21 +457,10 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                             <label
                                                 class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1">Card
                                                 Number</label>
-                                            <div class="relative">
-                                                <input :value="cardForm.cardNumber" @input="formatCardNumber"
-                                                    type="text"
-                                                    class="w-full bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold placeholder-[#879196] focus:outline-none focus:border-[#ff9900] transition-all rounded-none"
-                                                    placeholder="0000 0000 0000 0000">
-                                                <div
-                                                    class="absolute right-5 top-1/2 -translate-y-1/2 text-emerald-500">
-                                                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24"
-                                                        stroke="currentColor">
-                                                        <path stroke-linecap="round" stroke-linejoin="round"
-                                                            stroke-width="3"
-                                                            d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                                                    </svg>
-                                                </div>
-                                            </div>
+                                            <div id="card-number" :class="[
+                                                'w-full bg-white border-2 px-5 py-4 transition-all',
+                                                focused === 'number' ? 'border-[#ff9900]' : 'border-[#eaeded]'
+                                            ]"></div>
                                         </div>
                                     </div>
 
@@ -378,27 +469,22 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                             <label
                                                 class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1">Expiration
                                                 Date</label>
-                                            <div class="flex gap-4">
-                                                <select v-model="cardForm.expirationMonth"
-                                                    class="w-1/2 bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold focus:outline-none focus:border-[#ff9900] transition-all rounded-none uppercase cursor-pointer">
-                                                    <option value="">MM</option>
-                                                    <option v-for="m in months" :key="m" :value="m">{{ m }}</option>
-                                                </select>
-                                                <select v-model="cardForm.expirationYear"
-                                                    class="w-1/2 bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold focus:outline-none focus:border-[#ff9900] transition-all rounded-none uppercase cursor-pointer">
-                                                    <option value="">YY</option>
-                                                    <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
-                                                </select>
-                                            </div>
+                                            <div id="card-expiry" :class="[
+                                                'w-full bg-white border-2 px-5 py-4 transition-all',
+                                                focused === 'expiry' ? 'border-[#ff9900]' : 'border-[#eaeded]'
+                                            ]"></div>
                                         </div>
                                         <div class="space-y-3">
                                             <label
-                                                class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1 text-center block">CVV</label>
-                                            <input v-model="cardForm.cvv" type="text" maxlength="4"
-                                                class="w-full bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold text-center placeholder-[#879196] focus:outline-none focus:border-[#ff9900] transition-all rounded-none"
-                                                placeholder="123">
+                                                class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1">CVC</label>
+                                            <div id="card-cvc" :class="[
+                                                'w-full bg-white border-2 px-5 py-4 transition-all',
+                                                focused === 'cvc' ? 'border-[#ff9900]' : 'border-[#eaeded]'
+                                            ]"></div>
                                         </div>
                                     </div>
+
+                                    <p v-if="cardError" class="text-xs font-bold text-[#d13212]">{{ cardError }}</p>
                                 </div>
 
                                 <!-- Billing Address -->
@@ -415,12 +501,11 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                                 class="w-full bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold focus:outline-none focus:border-[#ff9900] transition-all rounded-none">
                                         </div>
                                         <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                            <div class="space-y-3" v-for="field in ['city', 'state', 'zipCode']"
-                                                :key="field">
+                                            <div class="space-y-3" v-for="field in addressFields" :key="field.key">
                                                 <label
-                                                    class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1 capitalize">{{
-                                                        field.replace('Code', '') }}</label>
-                                                <input v-model="cardForm[field]" type="text"
+                                                    class="text-[10px] font-black text-[#545b64] uppercase tracking-widest px-1">{{
+                                                        field.label }}</label>
+                                                <input v-model="cardForm[field.key]" type="text"
                                                     class="w-full bg-white border-2 border-[#eaeded] px-5 py-4 text-[#16191f] font-bold focus:outline-none focus:border-[#ff9900] transition-all rounded-none">
                                             </div>
                                         </div>
@@ -435,7 +520,7 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                         <span class="text-lg group-hover:-translate-x-1 transition-transform">←</span>
                                         Back to profile
                                     </button>
-                                    <button type="submit" :disabled="isLoading"
+                                    <button type="submit" :disabled="isLoading || !stripeReady"
                                         class="w-full md:w-auto px-16 py-6 bg-[#ff9900] hover:bg-[#ec7211] text-white font-black uppercase tracking-widest rounded-none shadow-none hover:translate-x-1 active:translate-x-0 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
                                         <span v-if="isLoading" class="flex items-center gap-3">
                                             <div
@@ -456,9 +541,9 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                             </form>
 
                             <!-- ═══════════════════════════════════════ -->
-                            <!-- M-PESA FORM                            -->
+                            <!-- M-PESA PANEL                           -->
                             <!-- ═══════════════════════════════════════ -->
-                            <div v-else class="space-y-12">
+                            <div v-show="activeTab === 'mpesa'" class="space-y-12">
 
                                 <!-- How it works strip -->
                                 <div class="grid grid-cols-3 gap-0 border-2 border-[#eaeded]">
@@ -471,7 +556,8 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                         idx < 2 ? 'border-r-2 border-[#eaeded]' : ''
                                     ]">
                                         <div class="text-2xl font-black text-[#eaeded] mb-2">{{ step.num }}</div>
-                                        <p class="text-[10px] font-black text-[#879196] uppercase tracking-wider leading-relaxed">
+                                        <p
+                                            class="text-[10px] font-black text-[#879196] uppercase tracking-wider leading-relaxed">
                                             {{ step.label }}
                                         </p>
                                     </div>
@@ -539,8 +625,7 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                     class="border-2 border-[#ff9900] bg-[#ff9900]/5 p-8 space-y-6">
                                     <div class="flex items-center gap-4">
                                         <div class="relative w-10 h-10 flex-shrink-0">
-                                            <div
-                                                class="absolute inset-0 bg-[#ff9900]/20 rounded-full animate-ping">
+                                            <div class="absolute inset-0 bg-[#ff9900]/20 rounded-full animate-ping">
                                             </div>
                                             <div
                                                 class="relative w-10 h-10 bg-[#ff9900] flex items-center justify-center text-white">
@@ -572,7 +657,8 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
                                         <p class="text-[10px] text-[#879196] font-bold">Enter M-Pesa PIN to confirm
                                         </p>
                                     </div>
-                                    <p class="text-center text-[10px] font-black text-[#879196] uppercase tracking-widest">
+                                    <p
+                                        class="text-center text-[10px] font-black text-[#879196] uppercase tracking-widest">
                                         After entering your PIN, click below
                                     </p>
                                     <button @click="confirmMpesa" :disabled="isLoading"
@@ -650,13 +736,5 @@ const years = Array.from({ length: 10 }, (_, i) => (currentYear + i).toString())
 
 .font-black {
     font-weight: 900;
-}
-
-select {
-    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%23545b64' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
-    background-position: right 1rem center;
-    background-repeat: no-repeat;
-    background-size: 1.5em 1.5em;
-    padding-right: 2.5rem;
 }
 </style>

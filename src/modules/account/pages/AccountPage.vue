@@ -4,7 +4,11 @@ import { useAuthStore } from '@/modules/auth/store/authStore'
 import { useApiKeyStore, type ApiKeyResponse } from '@/modules/account/store/apiKeyStore'
 import BaseWidget from '@/shared/components/BaseWidget.vue'
 import { useToastStore } from '@/shared/store/toastStore'
- 
+ import { computed } from 'vue'
+import { useRouter } from 'vue-router'
+
+
+const router = useRouter()
 const authStore  = useAuthStore()
 const apiKeyStore = useApiKeyStore()
 const toastStore = useToastStore()
@@ -28,7 +32,11 @@ const newKeyValidity         = ref('90')
 const createdKey             = ref<ApiKeyResponse | null>(null)
 const keyTargetForRevocation = ref<ApiKeyResponse | null>(null)
 const menuStyle              = ref<Record<string, string>>({})
- 
+ const billingEnabled = computed(() => authStore.user?.billingEnabled === true)
+
+function goToBillingSetup() {
+    router.push('/auth/payment-method') // or { name: 'billing-setup' }
+}
 const validityOptions = [
     { label: '30 Days',   value: '30'  },
     { label: '90 Days',   value: '90'  },
@@ -291,17 +299,39 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
  
                     <template #footer>Active Identity Credentials for SDK Access</template>
                 </BaseWidget>
- 
+ <BaseWidget v-if="!billingEnabled" title="Payment Registry">
+    <div class="flex flex-col items-center justify-center text-center px-8 py-16">
+        <div class="w-14 h-14 rounded-full bg-[#fff4e0] flex items-center justify-center mb-5">
+            <svg class="w-7 h-7 text-[#ff9900]" fill="none" stroke="currentColor" stroke-width="2"
+                viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                    d="M3 10h18M7 15h1m4 0h1M5 5h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z" />
+            </svg>
+        </div>
+        <h3 class="text-sm font-black text-[#232f3e] uppercase tracking-widest mb-2">
+            Billing is not enabled
+        </h3>
+        <p class="text-xs font-bold text-[#545b64] max-w-sm mb-6">
+            Set up billing to start tracking usage, receive invoices, and manage your payment method.
+        </p>
+        <button @click="goToBillingSetup"
+            class="px-6 py-3 bg-[#ff9900] hover:bg-[#232f3e] text-white text-[10px] font-black uppercase tracking-widest transition-colors">
+            Set up billing
+        </button>
+    </div>
+    <template #footer>Billing setup required</template>
+</BaseWidget>
+
 
                 <!-- Billing History -->
-                <BaseWidget title="Payment Registry" show-info>
+          <BaseWidget v-else title="Payment Registry" show-info>
                     <div class="overflow-x-auto">
                         <table class="w-full text-left">
                             <thead>
                                 <tr class="border-b-2 border-[#eaeded]">
                                     <th
                                         class="px-8 py-5 text-[10px] font-black text-[#879196] uppercase tracking-widest">
-                                        Invoice</th>
+                                        {{ inv.invoice || 'N/A' }}</th>
                                     <th
                                         class="px-8 py-5 text-[10px] font-black text-[#879196] uppercase tracking-widest">
                                         Date</th>

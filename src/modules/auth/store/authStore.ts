@@ -7,6 +7,7 @@ export interface LoginResponse {
   email: string
   mfaEnabled: boolean
   mfaRequired: boolean
+  billingEnabled: boolean
   message: string
 }
 
@@ -17,6 +18,7 @@ export const useAuthStore = defineStore('auth', () => {
   const role = ref<string | null>(localStorage.getItem('role'))
   const mfaEnabled = ref(localStorage.getItem('auth_mfa_enabled') === 'true')
   const mfaRequired = ref(localStorage.getItem('auth_mfa_required') === 'true')
+  const billingEnabled = ref(localStorage.getItem('auth_billing_enabled') === 'true')
   const registrationComplete = ref(false)
 
   // New State for Three-Step Auth
@@ -39,6 +41,7 @@ export const useAuthStore = defineStore('auth', () => {
       mfaEnabled.value = localStorage.getItem('auth_mfa_enabled') === 'true'
       mfaRequired.value = localStorage.getItem('auth_mfa_required') === 'true'
       registrationComplete.value = localStorage.getItem(`auth_reg_complete_${savedEmail}`) === 'true'
+      billingEnabled.value = localStorage.getItem('auth_billing_enabled') === 'true'
 
       // Mark as authenticated
       isAuthenticated.value = true
@@ -58,6 +61,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Support both camelCase and snake_case from backend
     mfaEnabled.value = data.mfaEnabled === true || data.mfa_enabled === true
     mfaRequired.value = data.mfaRequired === true || data.mfa_required === true
+    billingEnabled.value = data.billingEnabled === true || data.billing_enabled === true
 
     // If backend provides this, use it, otherwise check local storage as fallback
     if (data.registrationComplete !== undefined) {
@@ -71,6 +75,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem('auth_email', email.value || '')
     localStorage.setItem('auth_mfa_enabled', String(mfaEnabled.value))
     localStorage.setItem('auth_mfa_required', String(mfaRequired.value))
+    localStorage.setItem('auth_billing_enabled', String(billingEnabled.value))    
 
     if (email.value && registrationComplete.value) {
       localStorage.setItem(`auth_reg_complete_${email.value}`, 'true')
@@ -255,6 +260,7 @@ export const useAuthStore = defineStore('auth', () => {
     isAuthenticated,
     loading,
     emailVerified,
+    billingEnabled,
     initAuth,
     fetchUserProfile,
     login,

@@ -147,7 +147,7 @@ const handleCardSubmit = async () => {
         }
 
         // 3. Backend re-fetches the SetupIntent from Stripe, verifies it and saves the pm_... ID
-        await apiClient.post('/billing/card/confirm', {
+        await apiClient.post('/auth/billing/card/confirm', {
             setupIntentId: result.setupIntent.id
         })
 

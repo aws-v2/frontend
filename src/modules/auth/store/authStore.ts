@@ -233,6 +233,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  
+
   function logout() {
     token.value = null
     email.value = null

@@ -15,7 +15,7 @@ import docsRoutes from '@/modules/docs/routes'
 import accountRoutes from '@/modules/account/routes'
 import adminRoutes from '@/modules/admin/routes'
 import notificationsRoutes from '@/modules/notifications/routes'
-
+import orgRoutes from '@/modules/org/routes'
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
@@ -33,7 +33,8 @@ const router = createRouter({
     ...docsRoutes,
     ...accountRoutes,
     ...notificationsRoutes,
-    ...adminRoutes
+    ...adminRoutes,
+    ...orgRoutes
   ],
 })
 

@@ -3,6 +3,10 @@ import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/modules/auth/store/authStore'
 import { useNotificationStore } from '@/modules/notifications/store/notificationStore'
 import { useRouter, useRoute } from 'vue-router'
+import ContextSwitcher from '@/modules/org/components/ContextSwitcher.vue'
+import { useOrgStore } from '@/modules/org/store/orgStore'
+
+const orgStore = useOrgStore()
 
 const authStore = useAuthStore()
 const notifications = useNotificationStore()
@@ -13,10 +17,17 @@ const isMenuOpen = ref(false)
 
 watch(
     () => authStore.isAuthenticated,
-    (loggedIn) => (loggedIn ? notifications.connect() : notifications.disconnect()),
+    (loggedIn) => {
+        if (loggedIn) {
+            notifications.connect()
+            orgStore.fetchMemberships()
+        } else {
+            notifications.disconnect()
+            orgStore.reset()
+        }
+    },
     { immediate: true }
 )
-
 // Determine the current vertical based on the route
 const currentVertical = computed(() => {
     if (route.path.startsWith('/s3')) return { name: 'Storage', color: 'text-emerald-400', bg: 'bg-emerald-500' }
@@ -102,6 +113,8 @@ const isDarkMode = computed(() => !!route.meta.isDarkNavbar)
                 <!-- Right: Profile & Actions -->
                 <div class="flex items-center gap-6">
                     <div v-if="authStore.isAuthenticated" class="flex items-center gap-6">
+ <!-- Context Switcher -->
+    <ContextSwitcher :dark="isDarkMode" />
 
                         <!-- Notifications Bell -->
                         <router-link to="/notifications" id="go_to_notifications" aria-label="Notifications"

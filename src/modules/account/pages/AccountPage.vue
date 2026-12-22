@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import axios from 'axios'
 import { useAuthStore } from '@/modules/auth/store/authStore'
 import { useApiKeyStore, type ApiKeyResponse } from '@/modules/account/store/apiKeyStore'
 import BaseWidget from '@/shared/components/BaseWidget.vue'
@@ -12,7 +13,16 @@ const router = useRouter()
 const authStore = useAuthStore()
 const apiKeyStore = useApiKeyStore()
 const toastStore = useToastStore()
+import { useOrgStore, type OrgMembership } from '@/modules/org/store/orgStore'
 
+const orgStore = useOrgStore()
+
+const goToCreateOrg = () => router.push('/org/create')
+
+const openOrg = (org: OrgMembership) => {
+    orgStore.setContext({ type: 'org', orgId: org.id })
+    router.push('/org/dashboard')
+}
 const handleRequestVerification = async () => {
     try {
         await authStore.verifyEmail(authStore.user.verificationToken)
@@ -40,8 +50,13 @@ interface BillingInvoice {
     status: string
 }
 
+interface GeneratedInvoiceResponse {
+    invoice: Record<string, unknown>
+    html_template: string
+}
+
 function goToBillingSetup() {
-    
+
     router.push('/auth/payment-method') // or { name: 'billing-setup' }
 }
 
@@ -49,6 +64,36 @@ function goToBillingSetup() {
 const billingHistory = ref<BillingInvoice[]>([])
 const invoicesLoading = ref(false)
 const invoicesError = ref<string | null>(null)
+const requestingInvoice = ref(false)
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function getInvoiceValue(invoice: Record<string, unknown>, keys: string[], fallback: string): string {
+    for (const key of keys) {
+        const value = invoice[key]
+        if (typeof value === 'string' || typeof value === 'number') return String(value)
+    }
+    return fallback
+}
+
+function toBillingInvoice(invoice: Record<string, unknown>, index: number): BillingInvoice {
+    return {
+        id: getInvoiceValue(invoice, ['id', 'invoice_id', 'invoice_number', 'number'], `Generated invoice ${index + 1}`),
+        date: getInvoiceValue(invoice, ['date', 'invoice_date', 'created_at'], '—'),
+        amount: getInvoiceValue(invoice, ['amount', 'total', 'total_amount'], '—'),
+        status: getInvoiceValue(invoice, ['status', 'payment_status'], 'Generated'),
+    }
+}
+
+function getRequestErrorMessage(error: unknown): string {
+    if (axios.isAxiosError(error) && isRecord(error.response?.data)) {
+        const message = error.response.data.message
+        if (typeof message === 'string') return message
+    }
+    return 'Failed to request invoice. Please try again.'
+}
 
 async function fetchInvoices() {
     invoicesLoading.value = true
@@ -61,6 +106,35 @@ async function fetchInvoices() {
         invoicesError.value = 'Could not load invoices. Please try again.'
     } finally {
         invoicesLoading.value = false
+    }
+}
+
+async function requestInvoice() {
+    if (requestingInvoice.value) return
+
+    requestingInvoice.value = true
+    try {
+        const { data } = await apiClient.post<unknown>('/auth/billing/invoices')
+        if (!Array.isArray(data)) throw new Error('Invalid invoice response')
+
+        const generatedInvoices = data.map((item): GeneratedInvoiceResponse => {
+            if (!isRecord(item) || !isRecord(item.invoice) || typeof item.html_template !== 'string') {
+                throw new Error('Invalid generated invoice')
+            }
+            return { invoice: item.invoice, html_template: item.html_template }
+        })
+
+        billingHistory.value = [
+            ...billingHistory.value,
+            ...generatedInvoices.map(({ invoice }, index) =>
+                toBillingInvoice(invoice, billingHistory.value.length + index)),
+        ]
+        const invoiceLabel = generatedInvoices.length === 1 ? 'invoice' : 'invoices'
+        toastStore.addToast(`${generatedInvoices.length} ${invoiceLabel} requested successfully.`, 'success')
+    } catch (error) {
+        toastStore.addToast(getRequestErrorMessage(error), 'error')
+    } finally {
+        requestingInvoice.value = false
     }
 }
 
@@ -369,13 +443,21 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
 
                 <!-- Billing History -->
                 <BaseWidget v-else title="Payment Registry" show-info>
+                    <template #actions>
+                        <button type="button" :disabled="requestingInvoice" :aria-busy="requestingInvoice"
+                            @click="requestInvoice"
+                            class="px-4 py-2 bg-[#ff9900] text-white text-[9px] font-black uppercase tracking-widest hover:bg-[#232f3e] transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                            {{ requestingInvoice ? 'Requesting...' : 'Request invoice' }}
+                        </button>
+                    </template>
                     <div class="overflow-x-auto">
                         <table class="w-full text-left">
                             <thead>
                                 <tr class="border-b-2 border-[#eaeded]">
-                                  <th class="px-8 py-5 text-[10px] font-black text-[#879196] uppercase tracking-widest">
-    Invoice
-</th>
+                                    <th
+                                        class="px-8 py-5 text-[10px] font-black text-[#879196] uppercase tracking-widest">
+                                        Invoice
+                                    </th>
                                     <th
                                         class="px-8 py-5 text-[10px] font-black text-[#879196] uppercase tracking-widest">
                                         Date</th>
@@ -391,7 +473,7 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="inv in billingHistory" :key="inv.id"
+                                <tr v-for="(inv, index) in billingHistory" :key="`${inv.id}-${index}`"
                                     class="border-b border-[#eaeded] hover:bg-[#fafafa] transition-colors group">
                                     <td class="px-8 py-5 text-xs font-black text-[#232f3e]">{{ inv.id }}</td>
                                     <td class="px-8 py-5 text-xs font-bold text-[#545b64]">{{ inv.date }}</td>
@@ -409,6 +491,71 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                         </table>
                     </div>
                     <template #footer>Official Billing Records</template>
+                </BaseWidget>
+
+
+
+
+                <!-- Organizations -->
+                <BaseWidget title="Organizations">
+                    <template #actions>
+                        <button type="button" id="create_org_btn" @click="goToCreateOrg"
+                            class="px-4 py-2 bg-[#ff9900] text-white text-[9px] font-black uppercase tracking-widest hover:bg-[#232f3e] transition-colors">
+                            Create organization
+                        </button>
+                    </template>
+
+                    <!-- Loading -->
+                    <div v-if="orgStore.loading"
+                        class="px-8 py-10 text-[10px] font-black uppercase tracking-widest text-[#879196]">
+                        Loading organizations…
+                    </div>
+
+                    <!-- Empty -->
+                    <div v-else-if="!orgStore.memberships.length"
+                        class="flex flex-col items-center justify-center text-center px-8 py-16">
+                        <div class="w-14 h-14 rounded-full bg-[#fff4e0] flex items-center justify-center mb-5">
+                            <svg class="w-7 h-7 text-[#ff9900]" fill="none" stroke="currentColor" stroke-width="2"
+                                viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round"
+                                    d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                            </svg>
+                        </div>
+                        <h3 class="text-sm font-black text-[#232f3e] uppercase tracking-widest mb-2">No organizations
+                            yet</h3>
+                        <p class="text-xs font-bold text-[#545b64] max-w-sm">
+                            Create an organization to invite your team and bill their usage in one place.
+                        </p>
+                    </div>
+
+                    <!-- List -->
+                    <ul v-else>
+                        <li v-for="org in orgStore.memberships" :key="org.id"
+                            class="flex items-center gap-4 px-8 py-5 border-b border-[#eaeded] hover:bg-[#fafafa] transition-colors group">
+                            <div
+                                class="w-10 h-10 bg-[#ff9900] text-[#232f3e] flex items-center justify-center text-sm font-black">
+                                {{ org.name.charAt(0).toUpperCase() }}
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="text-xs font-black text-[#232f3e] uppercase tracking-wider truncate">{{
+                                    org.name }}</div>
+                                <div class="text-[10px] font-bold text-[#879196] truncate">
+                                    {{ org.slug }}<span v-if="org.domain"> · {{ org.domain }}</span>
+                                </div>
+                            </div>
+                            <span class="text-[9px] font-black uppercase tracking-widest px-2 py-1 border" :class="org.role === 'org_admin'
+                                ? 'text-[#232f3e] border-[#232f3e]'
+                                : 'text-[#879196] border-[#eaeded]'">
+                                {{ org.role === 'org_admin' ? 'Admin' : 'Staff' }}
+                            </span>
+                            <button type="button" @click="openOrg(org)"
+                                class="text-[9px] font-black uppercase tracking-widest text-[#ff9900] hover:text-[#232f3e] transition-colors">
+                                Open
+                            </button>
+                        </li>
+                    </ul>
+
+                    <template #footer>{{ orgStore.memberships.length }} organization(s)</template>
                 </BaseWidget>
             </div>
 
@@ -452,9 +599,9 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                             <div class="flex justify-between items-start mb-2">
                                 <span class="text-[11px] font-black text-[#232f3e] uppercase tracking-tighter">{{
                                     act.action
-                                    }}</span>
+                                }}</span>
                                 <span class="text-[9px] font-black text-[#879196] uppercase tracking-widest">{{ act.date
-                                    }}</span>
+                                }}</span>
                             </div>
                             <p class="text-[10px] text-[#545b64] font-bold">{{ act.location }}</p>
                         </div>
@@ -587,7 +734,7 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                                 ID</p>
                             <div class="flex items-center gap-2 border-2 border-[#eaeded] px-4 py-3">
                                 <span class="flex-1 font-mono text-xs text-[#232f3e] truncate">{{ createdKey.datat
-                                    }}</span>
+                                }}</span>
                                 <button @click="copyToClipboard(createdKey!.data)"
                                     class="text-[9px] font-black uppercase tracking-widest text-[#ff9900] hover:text-[#232f3e] transition-colors shrink-0">
                                     Copy
@@ -600,7 +747,7 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                             </p>
                             <div class="flex items-center gap-2 border-2 border-[#ff9900] bg-[#ff9900]/5 px-4 py-3">
                                 <span class="flex-1 font-mono text-xs text-[#232f3e] break-all">{{ createdKey.data
-                                    }}</span>
+                                }}</span>
                                 <button @click="copyToClipboard(createdKey.data)"
                                     class="text-[9px] font-black uppercase tracking-widest text-[#ff9900] hover:text-[#232f3e] transition-colors shrink-0">
                                     Copy

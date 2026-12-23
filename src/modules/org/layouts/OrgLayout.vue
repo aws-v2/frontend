@@ -32,6 +32,7 @@ watch(() => route.path, () => { mobileOpen.value = false })
 
 <template>
     <div v-if="orgStore.activeOrg" class="min-h-screen bg-[#fafafa] pt-20 font-urbanist">
+       
         <OrgSidebar :sections="sections" :open="mobileOpen" @close="mobileOpen = false" />
 
         <div class="md:ml-64">
@@ -44,8 +45,9 @@ watch(() => route.path, () => { mobileOpen.value = false })
                     </svg>
                 </button>
                 <span class="text-xs font-black uppercase tracking-wider text-[#232f3e] truncate">
-                    {{ orgStore.activeOrg.name }}
+                    {{ orgStore.activeOrg.domain }}
                 </span>
+                
             </div>
 
             <!-- Content area -->

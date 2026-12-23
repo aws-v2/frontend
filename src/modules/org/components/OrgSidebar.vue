@@ -33,6 +33,7 @@ const orgStore = useOrgStore()
                     <div class="text-[9px] font-black uppercase tracking-widest text-[#879196]">
                         {{ orgStore.activeOrg.role === 'org_admin' ? 'Admin' : 'Staff' }}
                     </div>
+                    
                 </div>
             </div>
         </div>

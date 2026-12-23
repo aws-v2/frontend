@@ -60,8 +60,8 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
     children: [
       { path: '', redirect: homeRedirect },
-      ...guarded(adminRoutes, audienceGuard('admin')),
-      ...guarded(staffRoutes, audienceGuard('staff')),
+      ...guarded(adminRoutes, audienceGuard('org_admin')),
+      ...guarded(staffRoutes, audienceGuard('org_staff')),
     ],
   },
 ]

@@ -41,9 +41,9 @@ const loadContext = (): ActiveContext => {
 const initialUserType = (): OrgUserType => {
     try {
         const mock = localStorage.getItem('serwin.mockUserType')
-        return mock ? normalizeOrgUserType(mock) : 'admin'
+        return mock ? normalizeOrgUserType(mock) : 'org_staff'
     } catch {
-        return 'admin'
+        return 'org_admin'
     }
 }
 
@@ -56,7 +56,7 @@ export const useOrgStore = defineStore('org', () => {
     const userType = ref<OrgUserType>(initialUserType())
 
     // Staff are org-only users: they have no private account
-    const hasPersonal = computed(() => userType.value !== 'staff')
+    const hasPersonal = computed(() => userType.value !== 'org_staff')
 
     const activeOrg = computed(() =>
         context.value.type === 'org'
@@ -69,7 +69,7 @@ export const useOrgStore = defineStore('org', () => {
 
     const toFirstOrg = (): ActiveContext =>
         memberships.value.length
-            ? { type: 'org', orgId: memberships.value[0].id }
+            ? { type: 'org', orgId: memberships.value[0]?.id||"org_id_not" }
             : { type: 'personal' }
 
     function setContext(next: ActiveContext) {

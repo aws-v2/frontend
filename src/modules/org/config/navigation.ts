@@ -183,4 +183,4 @@ export const staffNav: NavSection[] = [
     },
 ]
 
-export const navFor = (type: OrgUserType): NavSection[] => (type === 'staff' ? staffNav : founderNav)
+export const navFor = (type: OrgUserType): NavSection[] => (type === 'org_staff' ? staffNav : founderNav)

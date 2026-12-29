@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import apiClient from '@/shared/api/apiClient'
+import { useOrgStore } from './orgStore'
 
 export type MemberType = 'founder' | 'associate'
 export type MemberStatus = 'active' | 'pending' | 'suspended'
@@ -97,22 +99,26 @@ async function setPermissions(id: string, permissions: string[]) {
 }
 
 
-    async function inviteMember(email: string): Promise<OrgMember> {
-        // TODO: POST /api/orgs/:orgId/invitations { email }
-        // Backend emails a link to a create-password page.
-        await new Promise(r => setTimeout(r, 500))
-        const local = email.split('@')[0]
-        const member: OrgMember = {
-            id: crypto.randomUUID(),
-            name: local.charAt(0).toUpperCase() + local.slice(1),
-            email,
-            type: 'associate',
-            status: 'pending',
-            permissions: [],
-        }
-        members.value.push(member)
-        return member
+async function inviteMember(email: string): Promise<OrgMember> {
+    const orgId = useOrgStore().activeOrg?.id
+    if (!orgId) throw new Error('Select an organization first.')
+
+    const { data } = await apiClient.post<{ id: string; email: string }>(
+        `/org/${orgId}/invitations`, { email })
+
+    const local = data.email.split('@')[0] ?? data.email
+    const member: OrgMember = {
+        id: data.id,
+        name: local.charAt(0).toUpperCase() + local.slice(1),
+        email: data.email,
+        type: 'associate',
+        status: 'pending',
+        permissions: [],
     }
+    members.value = [...members.value.filter(m => m.email !== member.email), member]
+    return member
+}
+
 
     const byId = (id: string) => members.value.find(m => m.id === id)
 

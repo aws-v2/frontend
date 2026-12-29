@@ -1,94 +1,154 @@
-
 import { defineStore } from 'pinia'
+import apiClient from '@/shared/api/apiClient'
 
-export type DatabaseStatus =
-  | 'running'
-  | 'stopped'
-  | 'provisioning'
-  | 'failed'
-
-export interface DatabaseInstance {
+export interface DatabaseSummary {
   id: string
-  organizationId: string
   name: string
-  engine: string
+  engine: string                // postgresql | mysql | mongodb
   version: string
-  size: string
-  status: DatabaseStatus
-  endpoint: string
+  status: string                // available | stopped | provisioning | creating | maintenance | failed
+  sizeClass: string
+  vcpu: number
+  memoryGb: number
+  storageAllocatedGb: number
+  storageUsedGb: number
+  host: string | null
   port: number
+  region: string
+  createdByMe: boolean
+  assignedToMe: boolean
+  lastBackupAt: string | null
   createdAt: string
 }
 
-export const useMyDatabaseStore = defineStore('myDatabase', {
+export interface DatabaseBackup {
+  id: string
+  createdAt: string
+  sizeGb: number
+  status: string                // completed | running | failed
+  kind: string                  // automatic | manual
+}
+
+export interface DatabaseDetails extends DatabaseSummary {
+  databaseName: string
+  username: string
+  tls: boolean
+  canConnect: boolean
+  connections: number
+  maxConnections: number
+  cpuPercent: number
+  memoryPercent: number
+  backupRetentionDays: number
+  backupWindow: string | null
+  maintenanceWindow: string | null
+  backups: DatabaseBackup[]
+}
+
+export interface DatabaseAllocation {
+  key: string
+  label: string
+  unit: string
+  allocated: number
+  used: number
+}
+
+/** Failed, in maintenance, or more than 85% full */
+export const needsAttention = (d: DatabaseSummary) =>
+  d.status === 'failed' || d.status === 'maintenance' ||
+  (d.storageAllocatedGb > 0 && d.storageUsedGb / d.storageAllocatedGb >= 0.85)
+
+export const useMyDatabasesStore = defineStore('orgMyDatabases', {
   state: () => ({
-    databases: [] as DatabaseInstance[],
+    activeOrgId: null as string | null,
     loading: false,
     error: null as string | null,
-    activeOrgId: null as string | null,
+    databases: [] as DatabaseSummary[],
+    allocations: [] as DatabaseAllocation[],
+    capabilities: { canProvision: false, canConnect: false },
+
+    details: {} as Record<string, DatabaseDetails>,
+    detailLoading: false,
+    detailError: null as 'not_found' | 'failed' | null,
   }),
 
   getters: {
-    runningDatabases: (state) =>
-      state.databases.filter((db) => db.status === 'running'),
-
-    engines: (state) =>
-      [...new Set(state.databases.map((db) => db.engine))],
+    summary: (s) => ({
+      total: s.databases.length,
+      online: s.databases.filter((d) => d.status === 'available').length,
+      stopped: s.databases.filter((d) => d.status === 'stopped').length,
+      attention: s.databases.filter(needsAttention).length,
+      storageUsedGb: s.databases.reduce((sum, d) => sum + d.storageUsedGb, 0),
+      storageAllocatedGb: s.databases.reduce((sum, d) => sum + d.storageAllocatedGb, 0),
+    }),
+    hasTransitional: (s) =>
+      s.databases.some((d) => ['provisioning', 'creating'].includes(d.status)),
   },
 
   actions: {
-    async fetchDatabases(organizationId: string) {
-      if (!organizationId) return
-
-      this.loading = true
+    reset() {
+      this.activeOrgId = null
+      this.loading = false
       this.error = null
+      this.databases = []
+      this.allocations = []
+      this.capabilities = { canProvision: false, canConnect: false }
+      this.details = {}
+      this.detailLoading = false
+      this.detailError = null
+    },
+
+    /** silent = background refresh: no skeleton, and errors don't replace what is on screen */
+    async fetchDatabases(organizationId: string, silent = false) {
+      if (!organizationId) return
       this.activeOrgId = organizationId
+      if (!silent) {
+        this.loading = true
+        this.error = null
+      }
 
       try {
-        // TODO:
-        // GET /api/v1/orgs/{organizationId}/me/databases
+        const { data } = await apiClient.get(`/org/${organizationId}/me/databases`)
+        if (this.activeOrgId !== organizationId) return
 
-        await new Promise((resolve) => setTimeout(resolve, 300))
-
-        this.databases = [
-          {
-            id: 'db-001',
-            organizationId,
-            name: 'Reporting Database',
-            engine: 'PostgreSQL',
-            version: '17',
-            size: 'db.small',
-            status: 'running',
-            endpoint: 'reporting-db.internal.serwin',
-            port: 5432,
-            createdAt: '2026-11-10T09:00:00Z',
-          },
-          {
-            id: 'db-002',
-            organizationId,
-            name: 'Test Database',
-            engine: 'PostgreSQL',
-            version: '16',
-            size: 'db.micro',
-            status: 'stopped',
-            endpoint: 'test-db.internal.serwin',
-            port: 5432,
-            createdAt: '2026-11-15T11:30:00Z',
-          },
-        ]
-      } catch (error) {
-        this.error = 'Unable to load your databases.'
-        console.error(error)
+        this.databases = (data.databases ?? []).map((d: any) => ({
+          ...d,
+          storageAllocatedGb: Number(d.storageAllocatedGb),
+          storageUsedGb: Number(d.storageUsedGb),
+          memoryGb: Number(d.memoryGb),
+        }))
+        this.allocations = (data.allocations ?? []).map((a: any) => ({
+          key: a.key, label: a.label, unit: a.unit, allocated: Number(a.allocated), used: Number(a.used),
+        }))
+        this.capabilities = data.capabilities ?? { canProvision: false, canConnect: false }
+      } catch (e: any) {
+        if (this.activeOrgId !== organizationId || silent) return
+        this.error = e?.response?.status === 404
+          ? "You're not a member of this organization."
+          : 'Unable to load your databases.'
+        console.error(e)
       } finally {
-        this.loading = false
+        if (!silent && this.activeOrgId === organizationId) this.loading = false
       }
     },
 
-    reset() {
-      this.databases = []
-      this.loading = false
-      this.error = null
-      this.activeOrgId = null
+    async fetchDatabase(organizationId: string, databaseId: string) {
+      this.detailLoading = true
+      this.detailError = null
+      try {
+        const { data } = await apiClient.get(`/org/${organizationId}/me/databases/${databaseId}`)
+        this.details[databaseId] = {
+          ...data,
+          storageAllocatedGb: Number(data.storageAllocatedGb),
+          storageUsedGb: Number(data.storageUsedGb),
+          memoryGb: Number(data.memoryGb),
+          backups: (data.backups ?? []).map((b: any) => ({ ...b, sizeGb: Number(b.sizeGb) })),
+        }
+      } catch (e: any) {
+        this.detailError = e?.response?.status === 404 ? 'not_found' : 'failed'
+        console.error(e)
+      } finally {
+        this.detailLoading = false
+      }
     },
   },
 })

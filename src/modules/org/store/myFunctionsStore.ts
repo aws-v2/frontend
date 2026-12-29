@@ -1,120 +1,162 @@
 
 import { defineStore } from 'pinia'
+import apiClient from '@/shared/api/apiClient'
 
 export type FunctionStatus =
-  | 'active'
-  | 'inactive'
-  | 'provisioning'
-  | 'failed'
-  | 'queued'
+    | 'active'
+    | 'inactive'
+    | 'deploying'
+    | 'updating'
+    | 'failed'
 
-export interface FunctionWorkload {
-  id: string
-  organizationId: string
-  name: string
-  runtime: string
-  handler: string
-  memoryMb: number
-  timeoutSeconds: number
-  invocations30d: number
-  lastInvokedAt?: string
-  status: FunctionStatus
-  version: string
-  createdAt: string
+export interface FunctionInstance {
+    id: string
+    organizationId: string
+    name: string
+
+    status: FunctionStatus
+
+    runtime: string
+    version: string
+    handler: string
+
+    memoryMb: number
+    timeoutSeconds: number
+
+    invocations30d: number
+    lastInvokedAt: string | null
+
+    createdByMe: boolean
+    assignedToMe: boolean
+
+    createdAt: string
+    updatedAt: string | null
 }
 
+export interface FunctionSummary {
+    total: number
+    active: number
+    inactive: number
+    failed: number
+    invocations30d: number
+    runtimes: number
+}
+
+export interface FunctionCapabilities {
+    canViewMetrics: boolean
+}
+
+export interface FunctionAllocation {
+    key: string
+    label: string
+    used: number
+    allocated: number
+    unit: string
+}
+
+interface MyFunctionsResponse {
+    functions: FunctionInstance[]
+    summary: FunctionSummary
+    allocations: FunctionAllocation[]
+    capabilities: FunctionCapabilities
+}
+
+const emptySummary = (): FunctionSummary => ({
+    total: 0,
+    active: 0,
+    inactive: 0,
+    failed: 0,
+    invocations30d: 0,
+    runtimes: 0,
+})
+
 export const useMyFunctionsStore = defineStore('myFunctions', {
-  state: () => ({
-    functions: [] as FunctionWorkload[],
-    loading: false,
-    error: null as string | null,
-    activeOrgId: null as string | null,
-  }),
+    state: () => ({
+        functions: [] as FunctionInstance[],
 
-  getters: {
-    activeFunctions: (state) =>
-      state.functions.filter((fn) => fn.status === 'active'),
+        summary: emptySummary(),
 
-    totalInvocations: (state) =>
-      state.functions.reduce(
-        (total, fn) => total + fn.invocations30d,
-        0,
-      ),
+        allocations: [] as FunctionAllocation[],
 
-    runtimes: (state) =>
-      [...new Set(state.functions.map((fn) => fn.runtime))],
-  },
+        capabilities: {
+            canViewMetrics: false,
+        } as FunctionCapabilities,
 
-  actions: {
-    async fetchFunctions(organizationId: string) {
-      if (!organizationId) return
+        loading: false,
+        error: null as string | null,
 
-      this.loading = true
-      this.error = null
-      this.activeOrgId = organizationId
+        lastFetchedAt: null as string | null,
+    }),
 
-      try {
-        // TODO:
-        // GET /api/v1/orgs/{organizationId}/me/functions
+    getters: {
+        activeFunctions: (state) =>
+            state.functions.filter(fn => fn.status === 'active'),
 
-        await new Promise((resolve) => setTimeout(resolve, 300))
+        inactiveFunctions: (state) =>
+            state.functions.filter(fn => fn.status === 'inactive'),
 
-        this.functions = [
-          {
-            id: 'fn-001',
-            organizationId,
-            name: 'report-export',
-            runtime: 'Python 3.10',
-            handler: 'main.handler',
-            memoryMb: 512,
-            timeoutSeconds: 60,
-            invocations30d: 1842,
-            lastInvokedAt: '2026-12-21T15:30:00Z',
-            status: 'active',
-            version: 'v1',
-            createdAt: '2026-11-10T09:00:00Z',
-          },
-          {
-            id: 'fn-002',
-            organizationId,
-            name: 'image-thumbnail',
-            runtime: 'Python 3.10',
-            handler: 'thumbnail.handler',
-            memoryMb: 256,
-            timeoutSeconds: 30,
-            invocations30d: 5290,
-            lastInvokedAt: '2026-12-22T08:15:00Z',
-            status: 'active',
-            version: 'v3',
-            createdAt: '2026-11-16T11:30:00Z',
-          },
-          {
-            id: 'fn-003',
-            organizationId,
-            name: 'data-cleanup',
-            runtime: 'Python 3.10',
-            handler: 'cleanup.handler',
-            memoryMb: 1024,
-            timeoutSeconds: 120,
-            invocations30d: 0,
-            status: 'inactive',
-            version: 'v1',
-            createdAt: '2026-12-01T10:00:00Z',
-          },
-        ]
-      } catch (error) {
-        this.error = 'Unable to load your functions.'
-        console.error(error)
-      } finally {
-        this.loading = false
-      }
+        failedFunctions: (state) =>
+            state.functions.filter(fn => fn.status === 'failed'),
+
+        runtimes: (state) =>
+            [...new Set(state.functions.map(fn => fn.runtime))],
+
+        totalInvocations: (state) =>
+            state.summary.invocations30d,
+
+        hasTransitional: (state) =>
+            state.functions.some(fn =>
+                ['deploying', 'updating'].includes(fn.status),
+            ),
     },
 
-    reset() {
-      this.functions = []
-      this.loading = false
-      this.error = null
-      this.activeOrgId = null
+    actions: {
+        async fetchFunctions(organizationId: string, silent = false) {
+            if (!silent) {
+                this.loading = true
+                this.error = null
+            }
+
+            try {
+                const { data } = await apiClient.get<MyFunctionsResponse>(
+                    `/org/${organizationId}/me/functions`,
+                )
+
+                this.functions = data.functions ?? []
+                this.summary = data.summary ?? emptySummary()
+                this.allocations = data.allocations ?? []
+
+                this.capabilities = data.capabilities ?? {
+                    canViewMetrics: false,
+                }
+
+                this.lastFetchedAt = new Date().toISOString()
+                this.error = null
+            } catch (error: any) {
+                if (!silent) {
+                    this.error =
+                        error?.response?.data?.message ??
+                        'Unable to load your functions. Please try again.'
+                }
+            } finally {
+                if (!silent) {
+                    this.loading = false
+                }
+            }
+        },
+
+        reset() {
+            this.functions = []
+            this.summary = emptySummary()
+            this.allocations = []
+
+            this.capabilities = {
+                canViewMetrics: false,
+            }
+
+            this.loading = false
+            this.error = null
+            this.lastFetchedAt = null
+        },
     },
-  },
 })

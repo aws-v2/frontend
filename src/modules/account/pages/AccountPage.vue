@@ -23,6 +23,7 @@ const openOrg = (org: OrgMembership) => {
     orgStore.setContext({ type: 'org', orgId: org.id })
     router.push('/org/dashboard')
 }
+
 const handleRequestVerification = async () => {
     try {
         await authStore.verifyEmail(authStore.user.verificationToken)
@@ -501,7 +502,7 @@ const copyToClipboard = (text: string) => navigator.clipboard.writeText(text)
                     <template #actions>
                         <button type="button" id="create_org_btn" @click="goToCreateOrg"
                             class="px-4 py-2 bg-[#ff9900] text-white text-[9px] font-black uppercase tracking-widest hover:bg-[#232f3e] transition-colors">
-                            Create organization
+                            Create organizationx
                         </button>
                     </template>
 

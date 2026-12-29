@@ -1,108 +1,82 @@
-
 import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
 
-export type StorageStatus = 'active' | 'inactive' | 'provisioning' | 'failed'
+import { getMyStorage } from '@/modules/org/services/myStorageService'
+import type { StorageAllocation, StorageBucket } from '@/modules/org/types/storage'
+import { usagePct } from '@/modules/org/utils/storageFormat'
 
-export interface StorageBucket {
-  id: string
-  organizationId: string
-  name: string
-  region: string
-  status: StorageStatus
-  storageUsedGb: number
-  storageLimitGb: number
-  objectCount: number
-  accessLevel: 'private' | 'public' | 'restricted'
-  createdAt: string
-}
+const NEAR_CAPACITY_PCT = 85
 
-export const useMyStorageStore = defineStore('myStorage', {
-  state: () => ({
-    buckets: [] as StorageBucket[],
-    loading: false,
-    error: null as string | null,
-    activeOrgId: null as string | null,
-  }),
+export const useMyStorageStore = defineStore('myStorage', () => {
+  const buckets = ref<StorageBucket[]>([])
+  const allocation = ref<StorageAllocation | null>(null)
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+  const lastLoadedAt = ref<number | null>(null)
 
-  getters: {
-    activeBuckets: (state) =>
-      state.buckets.filter((bucket) => bucket.status === 'active'),
+  // Guards against a slow response for org A overwriting data after switching to org B
+  let requestSeq = 0
 
-    totalStorageUsed: (state) =>
-      state.buckets.reduce((total, bucket) => total + bucket.storageUsedGb, 0),
+  const activeBuckets = computed(() =>
+    buckets.value.filter((b) => b.status?.toLowerCase() === 'active'),
+  )
+  const totalStorageUsed = computed(() =>
+    buckets.value.reduce((sum, b) => sum + b.storageUsedGb, 0),
+  )
+  const totalObjects = computed(() =>
+    buckets.value.reduce((sum, b) => sum + b.objectCount, 0),
+  )
+  const totalBucketLimit = computed(() =>
+    buckets.value.reduce((sum, b) => sum + b.storageLimitGb, 0),
+  )
 
-    totalStorageLimit: (state) =>
-      state.buckets.reduce((total, bucket) => total + bucket.storageLimitGb, 0),
+  /** Member allocation if the backend provides it, otherwise the sum of bucket limits. */
+  const allocationLimitGb = computed(
+    () => allocation.value?.storageLimitGb ?? totalBucketLimit.value,
+  )
+  const allocationPct = computed(() => usagePct(totalStorageUsed.value, allocationLimitGb.value))
+  const remainingGb = computed(() =>
+    Math.max(allocationLimitGb.value - totalStorageUsed.value, 0),
+  )
+  const nearCapacityBuckets = computed(() =>
+    buckets.value.filter(
+      (b) => usagePct(b.storageUsedGb, b.storageLimitGb) >= NEAR_CAPACITY_PCT,
+    ),
+  )
 
-    totalObjects: (state) =>
-      state.buckets.reduce((total, bucket) => total + bucket.objectCount, 0),
-  },
+  async function fetchBuckets(organizationId: string, options: { force?: boolean } = {}) {
+    if (!organizationId) return
+    const seq = ++requestSeq
+    loading.value = true
+    error.value = null
+    try {
+      const payload = await getMyStorage(organizationId)
+      if (seq !== requestSeq) return // a newer request superseded this one
+      buckets.value = payload.buckets
+      allocation.value = payload.allocation
+      lastLoadedAt.value = Date.now()
+    } catch (e) {
+      if (seq !== requestSeq) return
+      error.value = e instanceof Error ? e.message : 'Failed to load your storage buckets.'
+    } finally {
+      if (seq === requestSeq) loading.value = false
+    }
+    void options
+  }
 
-  actions: {
-    async fetchBuckets(organizationId: string) {
-      if (!organizationId) return
+  function reset() {
+    requestSeq++ // invalidate in-flight requests
+    buckets.value = []
+    allocation.value = null
+    loading.value = false
+    error.value = null
+    lastLoadedAt.value = null
+  }
 
-      this.loading = true
-      this.error = null
-      this.activeOrgId = organizationId
-
-      try {
-        // TODO:
-        // GET /api/v1/orgs/{organizationId}/me/storage/buckets
-
-        await new Promise((resolve) => setTimeout(resolve, 300))
-
-        this.buckets = [
-          {
-            id: 'bucket-001',
-            organizationId,
-            name: 'application-assets',
-            region: 'Nairobi',
-            status: 'active',
-            storageUsedGb: 12.6,
-            storageLimitGb: 50,
-            objectCount: 18420,
-            accessLevel: 'private',
-            createdAt: '2026-11-10T09:00:00Z',
-          },
-          {
-            id: 'bucket-002',
-            organizationId,
-            name: 'report-exports',
-            region: 'Nairobi',
-            status: 'active',
-            storageUsedGb: 4.2,
-            storageLimitGb: 20,
-            objectCount: 3250,
-            accessLevel: 'restricted',
-            createdAt: '2026-11-16T11:30:00Z',
-          },
-          {
-            id: 'bucket-003',
-            organizationId,
-            name: 'archive-storage',
-            region: 'Nairobi',
-            status: 'inactive',
-            storageUsedGb: 1.8,
-            storageLimitGb: 100,
-            objectCount: 920,
-            accessLevel: 'private',
-            createdAt: '2026-11-20T14:00:00Z',
-          },
-        ]
-      } catch (error) {
-        this.error = 'Unable to load your storage buckets.'
-        console.error(error)
-      } finally {
-        this.loading = false
-      }
-    },
-
-    reset() {
-      this.buckets = []
-      this.loading = false
-      this.error = null
-      this.activeOrgId = null
-    },
-  },
+  return {
+    buckets, allocation, loading, error, lastLoadedAt,
+    activeBuckets, totalStorageUsed, totalObjects,
+    allocationLimitGb, allocationPct, remainingGb, nearCapacityBuckets,
+    fetchBuckets, reset,
+  }
 })

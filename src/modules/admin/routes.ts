@@ -93,31 +93,12 @@ const adminRoutes: RouteRecordRaw[] = [
         component: () => import('./pages/users/UserAccessPage.vue'),
         meta: { title: 'Roles & Access' }
       },
-      // USERS
-{
-  path: 'users',
-  name: 'admin-users',
-  component: () => import('./pages/users/UserDirectoryPage.vue'),
-  meta: { title: 'User Directory' }
-},
-{
-  path: 'users/access',
-  name: 'admin-user-access',
-  component: () => import('./pages/users/UserAccessPage.vue'),
-  meta: { title: 'Roles & Access' }
-},
-{
-  path: 'users/:userId',
-  name: 'admin-user-details',
-  component: () => import('./pages/users/UserDetailsPage.vue'),
-  meta: { title: 'User Details' }
-}
-,{
-  path: 'users/access',
-  name: 'admin-user-access',
-  component: () => import('./pages/users/UserAccessPage.vue'),
-  meta: { title: 'Roles & Access' }
-}
+      {
+        path: 'users/:userId',
+        name: 'admin-user-details',
+        component: () => import('./pages/users/UserDetailsPage.vue'),
+        meta: { title: 'User Details' }
+      }
     ]
   }
 ]

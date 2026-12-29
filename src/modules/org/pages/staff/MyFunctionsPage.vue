@@ -5,9 +5,13 @@ import { computed, watch } from 'vue'
 import { useOrgStore } from '@/modules/org/store/orgStore'
 import { useMyFunctionsStore } from '@/modules/org/store/myFunctionsStore'
 
-import ResourcePageHeader from '@/modules/org/components/staff_account/ResourcePageHeader.vue'
-import ResourceSummaryCard from '@/modules/org/components/staff_account/ResourceSummaryCard.vue'
-import ResourceStatusBadge from '@/modules/org/components/staff_account/ResourceStatusBadge.vue'
+
+import ResourcePageHeader from '../../components/staff_account/ResourcePageHeader.vue'
+import ResourceSummaryCard from '../../components/staff_account/ResourceSummaryCard.vue'
+
+// import ResourcePageHeader from '@/modules/org/components/staff_account/ResourcePageHeader.vue'
+// import ResourceSummaryCard from '@/modules/org/components/staff_account/ResourceSummaryCard.vue'
+import ResourceStatusBadge from '../../components/staff_account/ResourceStatusBadge.vue'
 
 const orgStore = useOrgStore()
 const functionsStore = useMyFunctionsStore()

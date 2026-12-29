@@ -8,11 +8,11 @@ import OrgSidebar from '../components/OrgSidebar.vue'
 
 import { navFor } from '../config/navigation'          // instead of founderNav
 
-const sections = computed(() => navFor(orgStore.userType))
-
 const route = useRoute()
 const router = useRouter()
 const orgStore = useOrgStore()
+
+const sections = computed(() => navFor(orgStore.userType))
 
 const mobileOpen = ref(false)
 
@@ -56,4 +56,5 @@ watch(() => route.path, () => { mobileOpen.value = false })
             </main>
         </div>
     </div>
+    <div v-else class="min-h-screen bg-[#fafafa] pt-20"></div>
 </template>

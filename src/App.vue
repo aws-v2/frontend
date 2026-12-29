@@ -24,9 +24,11 @@ const route = useRoute()
   <div v-else class="min-h-screen transition-colors duration-150">
     <Navbar v-if="!route.meta.hideNavbar" />
     <main class="flex-1">
-      <router-view v-slot="{ Component }">
+      <router-view v-slot="{ Component, route: currentRoute }">
         <transition name="fade" mode="out-in">
-          <component :is="Component" />
+          <div v-if="Component" :key="currentRoute.matched[0]?.path || currentRoute.path">
+            <component :is="Component" />
+          </div>
         </transition>
       </router-view>
     </main>

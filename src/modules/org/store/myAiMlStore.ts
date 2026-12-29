@@ -1,131 +1,79 @@
-
+import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-export type AiWorkloadType = 'training' | 'inference' | 'endpoint'
+export type WorkloadType = 'training' | 'inference' | 'notebook'
+export type WorkloadStatus = 'running' | 'completed' | 'queued' | 'failed' | 'stopped'
 
-export type AiWorkloadStatus =
-  | 'running'
-  | 'queued'
-  | 'completed'
-  | 'failed'
-  | 'inactive'
-  | 'provisioning'
-
-export interface AiMlWorkload {
+export interface AiWorkload {
   id: string
-  organizationId: string
   name: string
-  type: AiWorkloadType
+  type: WorkloadType
   model: string
   framework: string
-  compute: string
-  status: AiWorkloadStatus
-  createdAt: string
+  vcpu: number
+  memoryGb: number
+  gpu: number
+  status: WorkloadStatus
   updatedAt: string
-  lastRunAt?: string
-  durationHours?: number
   endpointUrl?: string
 }
 
-export const useMyAiMlStore = defineStore('myAiMl', {
-  state: () => ({
-    workloads: [] as AiMlWorkload[],
-    loading: false,
-    error: null as string | null,
-    activeOrgId: null as string | null,
-  }),
+export interface AiAllocation {
+  id: string
+  label: string
+  used: number
+  limit: number
+  unit?: string
+}
 
-  getters: {
-    runningWorkloads: (state) =>
-      state.workloads.filter((item) => item.status === 'running'),
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString()
 
-    trainingJobs: (state) =>
-      state.workloads.filter((item) => item.type === 'training'),
+const mockWorkloads = (): AiWorkload[] => [
+  { id: 'ai-7f21', name: 'support-classifier', type: 'inference', model: 'DistilBERT', framework: 'PyTorch', vcpu: 4, memoryGb: 16, gpu: 0, status: 'running', updatedAt: hoursAgo(2), endpointUrl: 'https://api.example.com/v1/support-classifier' },
+  { id: 'ai-3b90', name: 'demand-forecast', type: 'training', model: 'XGBoost', framework: 'Scikit-learn', vcpu: 8, memoryGb: 32, gpu: 0, status: 'completed', updatedAt: hoursAgo(26) },
+  { id: 'ai-9c44', name: 'vision-finetune', type: 'training', model: 'ResNet-50', framework: 'TensorFlow', vcpu: 16, memoryGb: 64, gpu: 1, status: 'queued', updatedAt: hoursAgo(5) },
+  { id: 'ai-1d08', name: 'research-notebook', type: 'notebook', model: 'Custom', framework: 'Jupyter', vcpu: 2, memoryGb: 8, gpu: 0, status: 'stopped', updatedAt: hoursAgo(72) },
+]
 
-    inferenceWorkloads: (state) =>
-      state.workloads.filter((item) => item.type === 'inference'),
+const mockAllocation = (): AiAllocation[] => [
+  { id: 'vcpu', label: 'vCPUs', used: 4, limit: 32 },
+  { id: 'memory', label: 'Memory', used: 16, limit: 128, unit: 'GB' },
+  { id: 'gpu', label: 'GPUs', used: 0, limit: 2 },
+]
 
-    endpoints: (state) =>
-      state.workloads.filter((item) => item.type === 'endpoint'),
+export const useMyAiMlStore = defineStore('myAiMl', () => {
+  const workloads = ref<AiWorkload[]>([])
+  const allocation = ref<AiAllocation[] | null>(null)
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+  let requestId = 0
 
-    completedJobs: (state) =>
-      state.workloads.filter((item) => item.status === 'completed'),
+  const running = computed(() => workloads.value.filter((w) => w.status === 'running'))
 
-    totalTrainingHours: (state) =>
-      state.workloads
-        .filter((item) => item.type === 'training')
-        .reduce((total, item) => total + (item.durationHours ?? 0), 0),
-  },
+  async function fetchWorkloads(orgId: string) {
+    const current = ++requestId
+    loading.value = true
+    error.value = null
+    try {
+      // TODO: replace with your API call, using orgId
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      if (current !== requestId) return
+      workloads.value = mockWorkloads()
+      allocation.value = mockAllocation()
+    } catch (e) {
+      if (current === requestId) error.value = e instanceof Error ? e.message : 'Could not load workloads.'
+    } finally {
+      if (current === requestId) loading.value = false
+    }
+  }
 
-  actions: {
-    async fetchWorkloads(organizationId: string) {
-      if (!organizationId) return
+  function reset() {
+    requestId++
+    workloads.value = []
+    allocation.value = null
+    loading.value = false
+    error.value = null
+  }
 
-      this.loading = true
-      this.error = null
-      this.activeOrgId = organizationId
-
-      try {
-        // TODO:
-        // GET /api/v1/orgs/{organizationId}/me/ai-workloads
-
-        await new Promise((resolve) => setTimeout(resolve, 300))
-
-        this.workloads = [
-          {
-            id: 'ml-job-001',
-            organizationId,
-            name: 'Customer Classification Training',
-            type: 'training',
-            model: 'CustomerClassifier-v1',
-            framework: 'PyTorch',
-            compute: '2 vCPU · 8 GB RAM',
-            status: 'completed',
-            createdAt: '2026-12-01T09:00:00Z',
-            updatedAt: '2026-12-01T13:30:00Z',
-            lastRunAt: '2026-12-01T13:30:00Z',
-            durationHours: 4.5,
-          },
-          {
-            id: 'ml-endpoint-001',
-            organizationId,
-            name: 'Customer Classification API',
-            type: 'endpoint',
-            model: 'CustomerClassifier-v1',
-            framework: 'ONNX Runtime',
-            compute: '2 vCPU · 4 GB RAM',
-            status: 'running',
-            createdAt: '2026-12-03T10:00:00Z',
-            updatedAt: '2026-12-22T08:00:00Z',
-            endpointUrl: 'https://ml-api.serwin.internal/v1/classify',
-          },
-          {
-            id: 'ml-job-002',
-            organizationId,
-            name: 'Image Recognition Experiment',
-            type: 'training',
-            model: 'ImageClassifier-v2',
-            framework: 'PyTorch',
-            compute: '4 vCPU · 16 GB RAM',
-            status: 'queued',
-            createdAt: '2026-12-22T11:00:00Z',
-            updatedAt: '2026-12-22T11:00:00Z',
-            durationHours: 0,
-          },
-        ]
-      } catch (error) {
-        this.error = 'Unable to load your AI and ML workloads.'
-        console.error(error)
-      } finally {
-        this.loading = false
-      }
-    },
-
-    reset() {
-      this.workloads = []
-      this.loading = false
-      this.error = null
-      this.activeOrgId = null
-    },
-  },
+  return { workloads, allocation, loading, error, running, fetchWorkloads, reset }
 })

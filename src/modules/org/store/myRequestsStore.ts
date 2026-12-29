@@ -1,186 +1,98 @@
-
-import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { defineStore } from 'pinia'
 
-export type RequestStatus =
-    | 'pending'
-    | 'under_review'
-    | 'approved'
-    | 'rejected'
-    | 'cancelled'
+export type RequestStatus = 'pending' | 'under_review' | 'approved' | 'rejected' | 'cancelled'
+export type RequestType = 'compute' | 'database' | 'storage' | 'ai_ml' | 'other'
 
-export type RequestType =
-    | 'compute'
-    | 'database'
-    | 'storage'
-    | 'ai_ml'
-    | 'other'
-
-export interface ResourceRequest {
-    id: string
-    organizationId: string
-    title: string
-    type: RequestType
-    description: string
-    requestedCapacity: string
-    justification: string
-    status: RequestStatus
-    submittedAt: string
-    reviewedAt?: string
-    reviewedBy?: string
-    reviewNote?: string
+export const typeLabels: Record<RequestType, string> = {
+  compute: 'Compute', database: 'Database', storage: 'Storage', ai_ml: 'AI & ML', other: 'Other',
 }
 
-export interface CreateResourceRequest {
-    title: string
-    type: RequestType
-    description: string
-    requestedCapacity: string
-    justification: string
+export interface NewRequest {
+  title: string
+  type: RequestType
+  description: string
+  requestedCapacity: string
+  justification: string
 }
+
+export interface ResourceRequest extends NewRequest {
+  id: string
+  status: RequestStatus
+  submittedAt: string
+  reviewNote?: string | null
+  reviewedAt?: string | null
+  reviewedBy?: string | null
+}
+
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // TODO: use your existing API client or token source here
+  const res = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.message || `Request failed (${res.status}).`)
+  }
+  return res.json()
+}
+
+const base = (orgId: string) => `/api/orgs/${encodeURIComponent(orgId)}/requests`
+const message = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.')
 
 export const useMyRequestsStore = defineStore('myRequests', () => {
-    const requests = ref<ResourceRequest[]>([])
-    const loading = ref(false)
-    const submitting = ref(false)
-    const error = ref<string | null>(null)
-    const activeOrgId = ref<string | null>(null)
+  const requests = ref<ResourceRequest[]>([])
+  const loading = ref(false)
+  const submitting = ref(false)
+  const error = ref<string | null>(null)
+  let currentOrg: string | null = null
+  let sequence = 0
 
-    async function fetchRequests(organizationId: string) {
-        if (!organizationId) return
-
-        if (activeOrgId.value === organizationId && requests.value.length) {
-            return
-        }
-
-        loading.value = true
-        error.value = null
-        activeOrgId.value = organizationId
-
-        try {
-            // TODO: GET /api/v1/orgs/{organizationId}/me/requests
-            //
-            // The backend must resolve the authenticated user from the
-            // access token. Do not trust a user ID supplied by the frontend.
-
-            requests.value = [
-                {
-                    id: 'REQ-2026-0042',
-                    organizationId,
-                    title: 'Development VM',
-                    type: 'compute',
-                    description: 'Ubuntu development environment for backend work.',
-                    requestedCapacity: '4 vCPU, 8 GB RAM, 60 GB storage',
-                    justification: 'Required for local integration testing and running development services.',
-                    status: 'under_review',
-                    submittedAt: '2026-12-18T09:30:00Z',
-                },
-                {
-                    id: 'REQ-2026-0038',
-                    organizationId,
-                    title: 'PostgreSQL database',
-                    type: 'database',
-                    description: 'A database instance for the internal reporting application.',
-                    requestedCapacity: '2 vCPU, 4 GB RAM, 30 GB storage',
-                    justification: 'The application needs a persistent database for its reporting data.',
-                    status: 'approved',
-                    submittedAt: '2026-12-12T10:15:00Z',
-                    reviewedAt: '2026-12-13T08:00:00Z',
-                    reviewedBy: 'Workspace administrator',
-                    reviewNote: 'Approved within the available database allocation.',
-                },
-                {
-                    id: 'REQ-2026-0031',
-                    organizationId,
-                    title: 'Additional object storage',
-                    type: 'storage',
-                    description: 'Storage for project files and generated reports.',
-                    requestedCapacity: '100 GB',
-                    justification: 'Current storage allocation is insufficient for the project files.',
-                    status: 'rejected',
-                    submittedAt: '2026-12-05T14:20:00Z',
-                    reviewedAt: '2026-12-06T11:00:00Z',
-                    reviewedBy: 'Workspace administrator',
-                    reviewNote: 'Please use the existing shared project storage allocation.',
-                },
-            ]
-        } catch {
-            error.value = 'Unable to load your resource requests.'
-        } finally {
-            loading.value = false
-        }
+  async function fetchRequests(orgId: string) {
+    const call = ++sequence
+    if (orgId !== currentOrg) requests.value = []
+    currentOrg = orgId
+    loading.value = true
+    error.value = null
+    try {
+      const list = await api<ResourceRequest[]>(base(orgId))
+      if (call === sequence) requests.value = list
+    } catch (e) {
+      if (call === sequence) error.value = message(e)
+    } finally {
+      if (call === sequence) loading.value = false
     }
+  }
 
-    async function submitRequest(
-        organizationId: string,
-        payload: CreateResourceRequest,
-    ): Promise<ResourceRequest> {
-        if (!organizationId) {
-            throw new Error('No active organization selected.')
-        }
-
-        submitting.value = true
-        error.value = null
-
-        try {
-            // TODO: POST /api/v1/orgs/{organizationId}/me/requests
-            //
-            // The backend should:
-            // 1. Resolve the authenticated employee.
-            // 2. Verify active organization membership.
-            // 3. Validate the requested resource and justification.
-            // 4. Create a pending request.
-            // 5. Notify the appropriate organization administrator.
-
-            const request: ResourceRequest = {
-                id: `REQ-${Date.now()}`,
-                organizationId,
-                ...payload,
-                status: 'pending',
-                submittedAt: new Date().toISOString(),
-            }
-
-            requests.value.unshift(request)
-
-            return request
-        } catch (err) {
-            error.value = 'Unable to submit your request.'
-            throw err
-        } finally {
-            submitting.value = false
-        }
+  async function submitRequest(orgId: string, payload: NewRequest) {
+    submitting.value = true
+    error.value = null
+    try {
+      const created = await api<ResourceRequest>(base(orgId), { method: 'POST', body: JSON.stringify(payload) })
+      if (orgId === currentOrg) requests.value.unshift(created)
+    } catch (e) {
+      error.value = message(e)
+      throw e
+    } finally {
+      submitting.value = false
     }
+  }
 
-    async function cancelRequest(requestId: string) {
-        const request = requests.value.find(item => item.id === requestId)
+  async function cancelRequest(requestId: string) {
+    if (!currentOrg) return
+    const updated = await api<ResourceRequest>(
+      `${base(currentOrg)}/${encodeURIComponent(requestId)}/cancel`, { method: 'PATCH' })
+    requests.value = requests.value.map((r) => (r.id === updated.id ? updated : r))
+  }
 
-        if (!request || request.status !== 'pending') {
-            throw new Error('Only pending requests can be cancelled.')
-        }
+  function reset() {
+    sequence++
+    currentOrg = null
+    requests.value = []
+    loading.value = false
+    error.value = null
+  }
 
-        // TODO: POST /api/v1/orgs/{organizationId}/me/requests/{requestId}/cancel
-        // The backend must verify ownership and current request status.
-
-        request.status = 'cancelled'
-    }
-
-    function reset() {
-        requests.value = []
-        activeOrgId.value = null
-        error.value = null
-        loading.value = false
-        submitting.value = false
-    }
-
-    return {
-        requests,
-        loading,
-        submitting,
-        error,
-        activeOrgId,
-        fetchRequests,
-        submitRequest,
-        cancelRequest,
-        reset,
-    }
+  return { requests, loading, submitting, error, fetchRequests, submitRequest, cancelRequest, reset }
 })

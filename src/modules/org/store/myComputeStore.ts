@@ -1,138 +1,122 @@
-
 import { defineStore } from 'pinia'
-
-export type ComputeStatus =
-  | 'running'
-  | 'stopped'
-  | 'provisioning'
-  | 'failed'
+import apiClient from '@/shared/api/apiClient'
 
 export interface ComputeInstance {
   id: string
-  organizationId: string
   name: string
-  image: string
-  vcpus: number
+  status: string            // running | stopped | starting | stopping | provisioning | failed
+  vcpu: number
   memoryGb: number
-  storageGb: number
-  status: ComputeStatus
-  privateIp?: string
+  diskGb: number
+  gpuCount: number
+  gpuModel: string | null
+  image: string
+  privateIp: string | null
+  publicIp: string | null
   region: string
+  createdByMe: boolean
+  assignedToMe: boolean
+  launchedAt: string | null
   createdAt: string
+  startBlockedReason: string | null
 }
 
-type ComputeAction = 'start' | 'stop' | 'restart'
+export interface ComputeAllocation {
+  key: string
+  label: string
+  unit: string
+  allocated: number
+  used: number
+}
 
-export const useMyComputeStore = defineStore('myCompute', {
+const emptySummary = () => ({ total: 0, running: 0, stopped: 0, gpu: 0 })
+const emptyCaps = () => ({ canStart: false, canStop: false, canProvision: false, canProvisionGpu: false })
+
+export const useMyComputeStore = defineStore('orgMyCompute', {
   state: () => ({
-    instances: [] as ComputeInstance[],
+    activeOrgId: null as string | null,
     loading: false,
     error: null as string | null,
-    activeOrgId: null as string | null,
-    busyInstanceIds: [] as string[],
+    actionError: null as string | null,
+    busyIds: [] as string[],
+    instances: [] as ComputeInstance[],
+    allocations: [] as ComputeAllocation[],
+    summary: emptySummary(),
+    capabilities: emptyCaps(),
   }),
 
   getters: {
-    runningInstances: (state) =>
-      state.instances.filter((item) => item.status === 'running'),
-
-    totalVcpus: (state) =>
-      state.instances.reduce((total, item) => total + item.vcpus, 0),
-
-    totalMemory: (state) =>
-      state.instances.reduce((total, item) => total + item.memoryGb, 0),
-
-    totalStorage: (state) =>
-      state.instances.reduce((total, item) => total + item.storageGb, 0),
+    hasTransitional: (s) =>
+      s.instances.some((i) => ['starting', 'stopping', 'provisioning'].includes(i.status)),
   },
 
   actions: {
-    async fetchInstances(organizationId: string) {
-      if (!organizationId) return
-
-      this.loading = true
-      this.error = null
-      this.activeOrgId = organizationId
-
-      try {
-        // TODO:
-        // GET /api/v1/orgs/{organizationId}/me/compute
-
-        await new Promise((resolve) => setTimeout(resolve, 300))
-
-        this.instances = [
-          {
-            id: 'vm-dev-014',
-            organizationId,
-            name: 'Development VM',
-            image: 'Ubuntu 22.04',
-            vcpus: 4,
-            memoryGb: 8,
-            storageGb: 60,
-            status: 'running',
-            privateIp: '10.20.0.14',
-            region: 'Nairobi',
-            createdAt: '2026-11-12T10:30:00Z',
-          },
-          {
-            id: 'vm-test-006',
-            organizationId,
-            name: 'Integration Test VM',
-            image: 'Ubuntu 22.04',
-            vcpus: 2,
-            memoryGb: 4,
-            storageGb: 40,
-            status: 'stopped',
-            privateIp: '10.20.0.21',
-            region: 'Nairobi',
-            createdAt: '2026-11-18T08:15:00Z',
-          },
-        ]
-      } catch (error) {
-        this.error = 'Unable to load your compute instances.'
-        console.error(error)
-      } finally {
-        this.loading = false
-      }
-    },
-
-    async changeState(id: string, action: ComputeAction) {
-      const instance = this.instances.find((item) => item.id === id)
-
-      if (!instance || this.busyInstanceIds.includes(id)) return
-
-      this.busyInstanceIds.push(id)
-
-      try {
-        // TODO:
-        // Call the appropriate authorized EC2 lifecycle endpoint.
-        // The backend must verify the user's permission and allocation.
-
-        await new Promise((resolve) => setTimeout(resolve, 500))
-
-        if (action === 'start') {
-          instance.status = 'running'
-        } else if (action === 'stop') {
-          instance.status = 'stopped'
-        } else if (action === 'restart') {
-          instance.status = 'running'
-        }
-      } catch (error) {
-        this.error = `Unable to ${action} instance.`
-        console.error(error)
-      } finally {
-        this.busyInstanceIds = this.busyInstanceIds.filter(
-          (instanceId) => instanceId !== id,
-        )
-      }
-    },
-
     reset() {
-      this.instances = []
-      this.error = null
-      this.loading = false
       this.activeOrgId = null
-      this.busyInstanceIds = []
+      this.loading = false
+      this.error = null
+      this.actionError = null
+      this.busyIds = []
+      this.instances = []
+      this.allocations = []
+      this.summary = emptySummary()
+      this.capabilities = emptyCaps()
+    },
+
+    /** silent = background refresh: no skeleton, and errors don't replace what is on screen */
+    async fetchCompute(organizationId: string, silent = false) {
+      if (!organizationId) return
+      this.activeOrgId = organizationId
+      if (!silent) {
+        this.loading = true
+        this.error = null
+      }
+
+      try {
+        const { data } = await apiClient.get(`/org/${organizationId}/me/compute`)
+        if (this.activeOrgId !== organizationId) return
+
+        this.instances = data.instances ?? []
+        this.allocations = (data.allocations ?? []).map((a: any) => ({
+          key: a.key, label: a.label, unit: a.unit, allocated: Number(a.allocated), used: Number(a.used),
+        }))
+        this.summary = data.summary ?? emptySummary()
+        this.capabilities = data.capabilities ?? emptyCaps()
+      } catch (e: any) {
+        if (this.activeOrgId !== organizationId || silent) return
+        this.error = e?.response?.status === 404
+          ? "You're not a member of this organization."
+          : 'Unable to load your virtual machines.'
+        console.error(e)
+      } finally {
+        if (!silent && this.activeOrgId === organizationId) this.loading = false
+      }
+    },
+
+    startInstance(organizationId: string, id: string) {
+      return this.runAction(organizationId, id, 'start')
+    },
+
+    stopInstance(organizationId: string, id: string) {
+      return this.runAction(organizationId, id, 'stop')
+    },
+
+    async runAction(organizationId: string, id: string, action: 'start' | 'stop') {
+      this.actionError = null
+      this.busyIds.push(id)
+      try {
+        const { data } = await apiClient.post(`/org/${organizationId}/me/compute/${id}/${action}`)
+        const i = this.instances.findIndex((x) => x.id === id)
+        if (i >= 0) this.instances[i] = data
+        // limits and counts changed, so refresh everything quietly
+        await this.fetchCompute(organizationId, true)
+      } catch (e: any) {
+        this.actionError =
+          e?.response?.data?.message ?? `Could not ${action} this VM. Please try again.`
+        await this.fetchCompute(organizationId, true)
+      } finally {
+        this.busyIds = this.busyIds.filter((x) => x !== id)
+      }
     },
   },
 })

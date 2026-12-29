@@ -21,6 +21,11 @@ export const normalizeOrgUserType = (raw?: string | null): OrgUserType => {
     }
 }
 
+
+
 /** Where each type lands when it enters the org area */
-export const orgHome = (t: OrgUserType) =>
-    t === 'org_admin' ? '/org/overview' : t === 'org_staff' ? '/org/my/overview' : '/account'
+export const orgHome = (t: OrgUserType) => {
+    alert(`====== final org type used: ${t} ======== orgUserType.ts =========`)
+
+    return t === 'org_admin' ? '/org/overview' : t === 'org_staff' ? '/org/my/overview' : '/account'
+}

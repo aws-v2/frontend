@@ -1,206 +1,94 @@
-
 <script setup lang="ts">
-import { computed, watch } from 'vue'
-
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useOrgStore } from '@/modules/org/store/orgStore'
 import { useMyAiMlStore } from '@/modules/org/store/myAiMlStore'
+import ResourcePageHeader from '../../components/staff_account/ResourcePageHeader.vue'
+import ResourceSummaryCard from '../../components/staff_account/ResourceSummaryCard.vue'
+import AllocationTile from '../../components/AIML/AllocationTile.vue'
+import WorkloadTable from '../../components/AIML/WorkloadTable.vue'
+import WorkloadDrawer from '../../components/AIML/WorkloadDrawer.vue'
 
-import ResourcePageHeader from '@/modules/org/components/staff_account/ResourcePageHeader.vue'
-import ResourceSummaryCard from '@/modules/org/components/staff_account/ResourceSummaryCard.vue'
-import ResourceStatusBadge from '@/modules/org/components/staff_account/ResourceStatusBadge.vue'
+// TODO: confirm these routes
+const REQUESTS_PATH = '/org/requests'
+const ACCESS_PATH = '/org/access'
 
+const router = useRouter()
 const orgStore = useOrgStore()
-const aiMlStore = useMyAiMlStore()
+const store = useMyAiMlStore()
+const selectedId = ref<string | null>(null)
+const selected = computed(() => store.workloads.find((w) => w.id === selectedId.value) ?? null)
 
-const activeOrgId = computed(() => orgStore.activeOrg?.id)
+function load() {
+  if (orgStore.activeOrg?.id) store.fetchWorkloads(orgStore.activeOrg.id)
+}
 
 watch(
-  activeOrgId,
-  (organizationId) => {
-    if (organizationId) {
-      aiMlStore.fetchWorkloads(organizationId)
-    } else {
-      aiMlStore.reset()
-    }
+  () => orgStore.activeOrg?.id,
+  () => {
+    selectedId.value = null
+    store.reset()
+    load()
   },
   { immediate: true },
 )
 
-function workloadTypeLabel(type: string) {
-  const labels: Record<string, string> = {
-    training: 'Training job',
-    inference: 'Inference',
-    endpoint: 'Model endpoint',
-  }
-
-  return labels[type] ?? type
-}
-
-function formatDate(date?: string) {
-  if (!date) return 'Not available'
-
-  return new Date(date).toLocaleString()
-}
+const vcpus = computed(() => store.running.reduce((sum, w) => sum + w.vcpu, 0))
+const gpuCount = computed(() => store.workloads.filter((w) => w.gpu > 0).length)
+const stopped = computed(() => store.workloads.filter((w) => w.status === 'stopped').length)
+const primary = 'bg-[#FF9900] px-4 py-2.5 text-[10px] font-bold uppercase tracking-[0.15em] text-white hover:bg-[#FF9900]/90'
 </script>
 
 <template>
   <div class="space-y-6">
-    <ResourcePageHeader
-      title="My AI & ML"
-      description="View your assigned model training jobs, inference workloads and deployed model endpoints."
-      eyebrow="AI & MACHINE LEARNING"
-    />
+    <ResourcePageHeader eyebrow="My infrastructure" title="AI & ML" description="AI and machine learning workloads you created or that were assigned to you.">
+      <template #actions>
+        <button type="button" :class="primary" @click="router.push(REQUESTS_PATH)">Request a workload</button>
+      </template>
+    </ResourcePageHeader>
 
-    <!-- Summary -->
-    <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-      <ResourceSummaryCard
-        label="Workloads"
-        :value="aiMlStore.workloads.length"
-        detail="Assigned to you"
-      />
-
-      <ResourceSummaryCard
-        label="Training jobs"
-        :value="aiMlStore.trainingJobs.length"
-        detail="Training workloads"
-      />
-
-      <ResourceSummaryCard
-        label="Endpoints"
-        :value="aiMlStore.endpoints.length"
-        detail="Model deployments"
-      />
-
-      <ResourceSummaryCard
-        label="Training hours"
-        :value="aiMlStore.totalTrainingHours.toFixed(1)"
-        detail="Recorded in mock data"
-      />
+    <div v-if="store.error" role="alert" class="flex justify-between gap-3 border border-[#DC2626] bg-white p-4 text-xs text-[#DC2626]">
+      <span>{{ store.error }}</span>
+      <button type="button" class="font-bold uppercase" @click="load">Try again</button>
     </div>
 
-    <!-- Error -->
-    <div
-      v-if="aiMlStore.error"
-      class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
-    >
-      {{ aiMlStore.error }}
-    </div>
+    <div v-if="store.loading" class="h-64 animate-pulse border border-[#EAEDED] bg-white" aria-busy="true" />
 
-    <!-- Loading -->
-    <div
-      v-if="aiMlStore.loading"
-      class="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500"
-    >
-      Loading your AI and ML workloads...
-    </div>
-
-    <!-- Empty -->
-    <div
-      v-else-if="!aiMlStore.workloads.length"
-      class="rounded-xl border border-gray-200 bg-white p-10 text-center"
-    >
-      <h3 class="font-semibold text-gray-900">
-        No AI workloads assigned
-      </h3>
-
-      <p class="mt-2 text-sm text-gray-500">
-        You currently don't have any AI or ML workloads assigned to you.
-      </p>
-    </div>
-
-    <!-- Workload list -->
-    <div v-else class="space-y-4">
-      <div class="flex items-center justify-between">
-        <h2 class="font-semibold text-gray-900">
-          Your workloads
-        </h2>
-
-        <span class="text-xs text-gray-500">
-          {{ aiMlStore.workloads.length }} workloads
-        </span>
+    <template v-else-if="!store.error">
+      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <ResourceSummaryCard highlight label="My workloads" :value="store.workloads.length" :detail="`${stopped} stopped`" />
+        <ResourceSummaryCard success label="Running" :value="store.running.length" detail="Using your allocation right now" />
+        <ResourceSummaryCard label="vCPUs running" :value="vcpus" detail="Across running workloads" />
+        <ResourceSummaryCard label="GPU workloads" :value="gpuCount" detail="With a graphics card attached" />
       </div>
 
-      <div
-        v-for="workload in aiMlStore.workloads"
-        :key="workload.id"
-        class="rounded-xl border border-gray-200 bg-white p-5"
-      >
-        <!-- Header -->
-        <div class="flex flex-wrap items-start justify-between gap-4">
+      <section>
+        <div class="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div class="flex flex-wrap items-center gap-3">
-              <h3 class="font-semibold text-gray-900">
-                {{ workload.name }}
-              </h3>
-
-              <ResourceStatusBadge :status="workload.status" />
-            </div>
-
-            <p class="mt-1 text-xs text-gray-500">
-              {{ workload.id }}
-            </p>
+            <h2 class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#232F3E]">My AI &amp; ML allocation</h2>
+            <p class="mt-1 text-[11px] font-medium text-[#879196]">What you can run, and how much you have used.</p>
           </div>
-
-          <span class="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700">
-            {{ workloadTypeLabel(workload.type) }}
-          </span>
+          <RouterLink :to="ACCESS_PATH" class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#FF9900]">View my access →</RouterLink>
         </div>
-
-        <!-- Model details -->
-        <div class="mt-5 grid grid-cols-2 gap-4 border-t border-gray-100 pt-4 sm:grid-cols-3">
-          <div>
-            <p class="text-xs text-gray-500">Model</p>
-            <p class="mt-1 text-sm font-medium text-gray-900">
-              {{ workload.model }}
-            </p>
-          </div>
-
-          <div>
-            <p class="text-xs text-gray-500">Framework / Runtime</p>
-            <p class="mt-1 text-sm font-medium text-gray-900">
-              {{ workload.framework }}
-            </p>
-          </div>
-
-          <div>
-            <p class="text-xs text-gray-500">Compute allocation</p>
-            <p class="mt-1 text-sm font-medium text-gray-900">
-              {{ workload.compute }}
-            </p>
-          </div>
+        <div v-if="store.allocation?.length" class="mt-3 grid gap-4 sm:grid-cols-3">
+          <AllocationTile v-for="item in store.allocation" :key="item.id" :item="item" />
         </div>
+        <p v-else class="mt-3 border border-dashed border-[#879196]/40 p-6 text-center text-xs font-medium text-[#545B64]">
+          You don't have an AI &amp; ML allocation yet. Ask your admin to assign you one.
+        </p>
+      </section>
 
-        <!-- Endpoint -->
-        <div
-          v-if="workload.endpointUrl"
-          class="mt-4 rounded-lg bg-gray-50 p-3"
-        >
-          <p class="text-xs text-gray-500">
-            Endpoint
-          </p>
+      <WorkloadTable v-if="store.workloads.length" :key="orgStore.activeOrg?.id" :workloads="store.workloads" @select="selectedId = $event" />
 
-          <code class="mt-2 block break-all text-xs text-gray-800">
-            {{ workload.endpointUrl }}
-          </code>
-        </div>
-
-        <!-- Activity -->
-        <div class="mt-4 flex flex-wrap justify-between gap-2 border-t border-gray-100 pt-4 text-xs text-gray-500">
-          <span>
-            Created:
-            <strong class="font-medium text-gray-700">
-              {{ formatDate(workload.createdAt) }}
-            </strong>
-          </span>
-
-          <span>
-            Last updated:
-            <strong class="font-medium text-gray-700">
-              {{ formatDate(workload.updatedAt) }}
-            </strong>
-          </span>
-        </div>
+      <div v-else class="border border-[#EAEDED] bg-white px-6 py-12 text-center">
+        <h3 class="text-xs font-bold uppercase tracking-[0.15em] text-[#232F3E]">No AI workloads yet</h3>
+        <p class="mx-auto mt-2 max-w-sm text-xs font-medium text-[#545B64]">
+          Workloads you create, or that your admin assigns to you, will show up here. You can ask for one now.
+        </p>
+        <button type="button" class="mt-5" :class="primary" @click="router.push(REQUESTS_PATH)">Request a workload</button>
       </div>
-    </div>
+    </template>
+
+    <WorkloadDrawer :workload="selected" @close="selectedId = null" />
   </div>
 </template>

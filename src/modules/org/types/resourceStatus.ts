@@ -1,0 +1,12 @@
+export type ResourceStatus =
+  | 'running'
+  | 'stopped'
+  | 'provisioning'
+  | 'failed'
+  | 'active'
+  | 'inactive'
+  | 'queued'
+  | 'completed'
+  | 'suspended'
+  | 'approved'
+  | 'rejected'

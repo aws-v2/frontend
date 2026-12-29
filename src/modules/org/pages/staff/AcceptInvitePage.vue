@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     getInvitation, acceptInvitation, InvitationError,
     type InvitationInfo,
-} from '../services/invitationService'
+} from '../../services/invitationService.ts'
 import PasswordInput from '../components/PasswordInput.vue'
 
 const route = useRoute()

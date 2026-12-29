@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { normalizeOrgUserType, type OrgUserType } from '../config/orgUserType'
-
+import apiClient from '@/shared/api/apiClient'
 export type OrgRole = 'org_admin' | 'org_staff'
 
 export interface OrgMembership {
@@ -18,6 +18,46 @@ export type ActiveContext =
 
 export type OrgSize = '1-10' | '11-50' | '51-200' | '201-1000' | '1000+'
 
+// apiClient reads the first path segment as the service key (featureFlags.getServiceUrl),
+// so '/org' needs an 'org' entry whose base URL ends in /api/v1 (the controller is /api/v1/org).
+const ORG_ENDPOINT = '/org'
+
+/** What GET /api/v1/org returns (OrgMembershipResponse). Null fields are omitted. */
+interface OrgMembershipDto {
+    id: string
+    name: string
+    slug: string
+    domain?: string | null
+    role?: string | null
+}
+// The backend sends the MembershipRole enum name lowercased. Unknown values get the least privilege.
+const toOrgRole = (raw?: string | null): OrgRole => {
+    switch ((raw ?? '').toLowerCase()) {
+        case 'org_admin':
+        case 'admin':
+        case 'owner':
+            return 'org_admin'
+        case 'org_staff':
+        case 'staff':
+        case 'member':
+        case 'associate':
+            return 'org_staff'
+        default:
+            console.warn(`[org] unknown membership role "${raw}", treating it as org_staff`)
+            return 'org_staff'
+    }
+}
+
+const toMembership = (dto: OrgMembershipDto): OrgMembership => ({
+    id: dto.id,
+    name: dto.name,
+    slug: dto.slug,
+    domain: dto.domain ?? undefined,
+    role: toOrgRole(dto.role),
+})
+
+const error = ref('')
+let fetchSeq = 0
 export interface CreateOrgPayload {
     name: string
     slug: string
@@ -38,14 +78,11 @@ const loadContext = (): ActiveContext => {
 
 // Until the backend sends org_user_type this defaults to 'admin', so nothing changes today.
 // To preview the staff UI: localStorage.setItem('serwin.mockUserType', 'staff') and reload.
-const initialUserType = (): OrgUserType => {
-    try {
-        const mock = localStorage.getItem('serwin.mockUserType')
-        return mock ? normalizeOrgUserType(mock) : 'org_staff'
-    } catch {
-        return 'org_admin'
-    }
-}
+const initialUserType = (): OrgUserType => 'normal_user'
+
+
+
+
 
 export const useOrgStore = defineStore('org', () => {
     const memberships = ref<OrgMembership[]>([])
@@ -74,7 +111,10 @@ export const useOrgStore = defineStore('org', () => {
 
     function setContext(next: ActiveContext) {
         context.value = next
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { 
+            
+            alert("could not set  context to ${next.}")
+        }
     }
 
     /** Call with the user details returned by the backend (login or profile fetch) */
@@ -82,40 +122,53 @@ export const useOrgStore = defineStore('org', () => {
         userType.value = normalizeOrgUserType(profile.org_user_type)
     }
 
-    async function fetchMemberships() {
-        loading.value = true
-        try {
-            // TODO: replace with real call, e.g. GET /api/orgs/mine
-            memberships.value = [
-                { id: 'org-1', name: 'NextGen Gaming', slug: 'nextgen-gaming', role: 'org_admin' },
-                { id: 'org-2', name: 'Pixel Solutions', slug: 'pixel-solutions', role: 'org_staff' },
-            ]
+   async function fetchMemberships() {
+    const seq = ++fetchSeq          // ignore responses from superseded calls
+    loading.value = true
+    error.value = ''
+    try {
+        const { data } = await apiClient.get<OrgMembershipDto[]>(ORG_ENDPOINT)
+        if (seq !== fetchSeq) return
 
-            // Drop a stale saved context (org removed, or membership revoked)
-            if (context.value.type === 'org' && !activeOrg.value) {
-                setContext(hasPersonal.value ? { type: 'personal' } : toFirstOrg())
-            }
-        } finally {
-            loading.value = false
+        if (!Array.isArray(data)) throw new Error('Unexpected response from the organizations service')
+        memberships.value = data.map(toMembership)
+
+        // Drop a stale saved context (org removed, or membership revoked)
+        if (context.value.type === 'org' && !activeOrg.value) {
+            setContext(hasPersonal.value ? { type: 'personal' } : toFirstOrg())
         }
-    }
 
-    async function createOrganization(payload: CreateOrgPayload): Promise<OrgMembership> {
-        // TODO: POST /api/orgs
-        // Backend: insert org with the caller as owner, add an org_admin membership
-        // in the same transaction. Duplicate slug should return 409 with a message.
-        await new Promise(resolve => setTimeout(resolve, 600)) // mock latency
+        userType.value = memberships.value.some(m => m.role === 'org_admin')
+    ? 'org_admin'
+    : memberships.value.length ? 'org_staff' : 'normal_user'
 
-        const created: OrgMembership = {
-            id: crypto.randomUUID(),
-            name: payload.name,
-            slug: payload.slug,
-            domain: payload.domain || undefined,
-            role: 'org_admin',
-        }
-        memberships.value.push(created)
-        return created
+
+
+
+    
+    } catch (e: any) {
+        if (seq !== fetchSeq) return
+        // The saved context is left alone on failure, so a network blip never kicks you out of your org
+        error.value = e?.response?.data?.message ?? e?.message ?? 'Could not load your organizations.'
+        console.error('[org] fetchMemberships failed', e)
+    } finally {
+        if (seq === fetchSeq) loading.value = false
     }
+}
+
+   
+async function createOrganization(payload: CreateOrgPayload): Promise<OrgMembership> {
+    const response = await apiClient.post<OrgMembership>(
+        '/org',
+        payload
+    )
+
+    const created = response.data
+
+    memberships.value.push(created)
+
+    return created
+}
 
     function reset() {
         memberships.value = []
@@ -124,7 +177,7 @@ export const useOrgStore = defineStore('org', () => {
     }
 
     return {
-        memberships, context, loading, userType, hasPersonal,
+        memberships, context, loading, error,userType, hasPersonal,
         activeOrg, isOrgContext, isOrgAdmin,
         fetchMemberships, createOrganization, applyUserProfile, setContext, reset,
     }

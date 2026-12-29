@@ -1,51 +1,81 @@
-
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
 import { useRoute } from 'vue-router'
+import {
+  Activity,
+  ArrowLeft,
+  Building2,
+  ChartNoAxesCombined,
+  Cpu,
+  FileText,
+  Gauge,
+  KeyRound,
+  LayoutDashboard,
+  Network,
+  Server,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-vue-next'
 
 const route = useRoute()
 
-const navigation = [
+interface NavItem {
+  label: string
+  icon: Component
+  route: string
+  matchNames?: string[]
+}
+
+const navigation: { label: string; items: NavItem[] }[] = [
   {
     label: 'SYSTEM',
     items: [
-      { label: 'Overview', icon: 'layout-dashboard', route: 'admin-dashboard' },
-      { label: 'System API Keys', icon: 'key-round', route: 'admin-api-keys' },
-      { label: 'Module Analytics', icon: 'chart-no-axes-combined', route: 'admin-analytics' },
-      { label: 'Monitoring & Issues', icon: 'activity', route: 'admin-monitoring' }
-    ]
+      { label: 'Overview', icon: LayoutDashboard, route: 'admin-dashboard' },
+      { label: 'System API Keys', icon: KeyRound, route: 'admin-api-keys' },
+      { label: 'Module Analytics', icon: ChartNoAxesCombined, route: 'admin-analytics' },
+      { label: 'Monitoring & Issues', icon: Activity, route: 'admin-monitoring' },
+    ],
   },
   {
     label: 'HOST INFRASTRUCTURE',
     items: [
-      { label: 'Host Overview', icon: 'server', route: 'admin-hosts-overview' },
-      { label: 'Host Inventory', icon: 'network', route: 'admin-host-inventory' },
-      { label: 'Host Metrics', icon: 'gauge', route: 'admin-host-metrics' }
-    ]
+      { label: 'Host Overview', icon: Server, route: 'admin-hosts-overview' },
+      { label: 'Host Inventory', icon: Network, route: 'admin-host-inventory' },
+      { label: 'Host Metrics', icon: Gauge, route: 'admin-host-metrics' },
+    ],
   },
   {
     label: 'ORGANIZATIONS',
     items: [
-      { label: 'Organization Overview', icon: 'building-2', route: 'admin-organizations' },
-      { label: 'Business Applications', icon: 'file-text', route: 'admin-business-applications' },
-      { label: 'Compute Requests', icon: 'cpu', route: 'admin-compute-requests' }
-    ]
+      { label: 'Organization Overview', icon: Building2, route: 'admin-organizations' },
+      { label: 'Business Applications', icon: FileText, route: 'admin-business-applications' },
+      { label: 'Compute Requests', icon: Cpu, route: 'admin-compute-requests' },
+    ],
   },
   {
     label: 'USER MANAGEMENT',
     items: [
-      { label: 'User Directory', icon: 'users', route: 'admin-users' },
-      { label: 'Roles & Access', icon: 'shield-check', route: 'admin-user-access' }
-    ]
-  }
+      {
+        label: 'User Directory',
+        icon: Users,
+        route: 'admin-users',
+        matchNames: ['admin-users', 'admin-user-details'],
+      },
+      { label: 'Roles & Access', icon: ShieldCheck, route: 'admin-user-access' },
+    ],
+  },
 ]
 
-const isActive = (name: string) => route.name === name
+const isActive = (item: NavItem) => {
+  const current = String(route.name || '')
+  return item.matchNames ? item.matchNames.includes(current) : current === item.route
+}
 
 const activeSection = computed(() => {
-  return navigation.find(section =>
-    section.items.some(item => isActive(item.route))
-  )?.label ?? 'SYSTEM'
+  return (
+    navigation.find((section) => section.items.some((item) => isActive(item)))?.label ?? 'SYSTEM'
+  )
 })
 
 defineProps<{
@@ -81,7 +111,7 @@ defineEmits<{
         class="rounded-lg p-2 text-slate-500 hover:bg-slate-800 hover:text-white lg:hidden"
         aria-label="Close navigation"
       >
-        ✕
+        <X class="h-4 w-4" />
       </button>
     </div>
 
@@ -95,7 +125,7 @@ defineEmits<{
           <p class="truncate text-xs font-bold text-white">System Administrator</p>
           <p class="mt-0.5 text-[10px] text-slate-500">Global access</p>
         </div>
-        <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+        <span class="h-2 w-2 rounded-full bg-amber-400" title="Preview mode (mock data)"></span>
       </div>
     </div>
 
@@ -119,22 +149,25 @@ defineEmits<{
             :to="{ name: item.route }"
             @click="$emit('close')"
             class="group flex items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-semibold transition-all"
-            :class="isActive(item.route)
-              ? 'bg-blue-600 text-white shadow-lg shadow-blue-950/30'
-              : 'text-slate-400 hover:bg-slate-800 hover:text-white'"
+            :class="
+              isActive(item)
+                ? 'bg-blue-600 text-white shadow-lg shadow-blue-950/30'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            "
           >
-            <span
-              class="h-1.5 w-1.5 rounded-full transition-colors"
-              :class="isActive(item.route) ? 'bg-white' : 'bg-slate-700 group-hover:bg-blue-400'"
-            ></span>
-            {{ item.label }}
+            <component
+              :is="item.icon"
+              class="h-4 w-4 shrink-0 transition-colors"
+              :class="
+                isActive(item) ? 'text-white' : 'text-slate-500 group-hover:text-blue-400'
+              "
+            />
+            <span class="truncate">{{ item.label }}</span>
 
             <span
-              v-if="isActive(item.route)"
-              class="ml-auto text-[10px] text-blue-100"
-            >
-              ●
-            </span>
+              v-if="isActive(item)"
+              class="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-white"
+            ></span>
           </router-link>
         </div>
       </div>
@@ -146,7 +179,7 @@ defineEmits<{
         to="/dashboard"
         class="flex items-center gap-3 rounded-lg px-3 py-3 text-xs font-semibold text-slate-400 transition hover:bg-slate-800 hover:text-white"
       >
-        <span>←</span>
+        <ArrowLeft class="h-4 w-4" />
         Return to platform
       </router-link>
       <div class="mt-3 px-3 text-[9px] font-bold tracking-widest text-slate-600">

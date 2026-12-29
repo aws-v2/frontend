@@ -29,6 +29,7 @@ const staffRoutes: RouteRecordRaw[] = [
   { path: 'my/activity', name: 'org-my-activity', component: () => import('./pages/staff/MyActivityPage.vue') },
   { path: 'my/access', name: 'org-my-access', component: () => import('./pages/staff/MyAccessPage.vue') },
   { path: 'my/profile', name: 'org-my-profile', component: () => import('./pages/staff/MyProfilePage.vue') },
+  { path: 'my/databases/:databaseId', name: 'org-my-database-details', component: () => import('./pages/staff/MyDatabaseDetailsPage.vue') },
 ]
 
 // Lets only one audience into a set of routes; everyone else is sent to their own home
@@ -51,7 +52,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/invite/accept',
     name: 'org-accept-invite',
-    component: () => import('./pages/AcceptInvitePage.vue'),
+    component: () => import('./pages/staff/AcceptInvitePage.vue'),
     meta: { requiresAuth: false, hideNavbar: true },
   },
   {

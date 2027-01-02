@@ -8,7 +8,7 @@ import type { Invoice } from '../store/billing'
 const billing = useBillingStore()
 
 function viewInvoice(invoice: Invoice) {
-  window.alert(`Invoice ${invoice.number}\nAmount: ${billing.formatMoney(invoice.amount)}\nStatus: ${invoice.status}\n\nConnect this action to your invoice detail/download endpoint.`)
+  billing.downloadInvoice(invoice).catch(e => window.alert(e.message))
 }
 
 function manageBillingDetails() {
@@ -36,8 +36,9 @@ function manageBillingDetails() {
       <UsageBreakdown :items="billing.usage" :format-money="billing.formatMoney" />
       <section class="panel">
         <div class="panel-heading"><h2>Billing account</h2><p>Organization payment information.</p></div>
-        <dl><dt>Account holder</dt><dd>Next Gen Gaming Limited</dd><dt>Billing reference</dt><dd>NGG-BILL-001</dd><dt>Billing currency</dt><dd>{{ billing.currency }}</dd><dt>Payment terms</dt><dd>15 days</dd><dt>Billing contact</dt><dd>admin@nextgengaming.example</dd></dl>
+       <dl><dt>Account holder</dt><dd>{{ billing.account.holder }}</dd><dt>Billing reference</dt><dd>{{ billing.account.reference }}</dd><dt>Billing currency</dt><dd>{{ billing.currency }}</dd><dt>Payment terms</dt><dd>{{ billing.account.paymentTermsDays ?? '—' }} days</dd><dt>Billing contact</dt><dd>{{ billing.account.contactEmail }}</dd></dl>
         <button class="secondary-button" @click="manageBillingDetails">Manage billing details</button>
+        <button class="secondary-button" @click="billing.previousPeriod()">Previous period</button>
       </section>
     </div>
 

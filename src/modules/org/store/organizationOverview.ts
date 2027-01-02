@@ -1,5 +1,6 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { useOrgStore } from './orgStore'
 
 export type WorkloadState = 'Running' | 'Provisioning' | 'Stopped' | 'Degraded'
 export type RequestState = 'Pending' | 'Approved' | 'Rejected'
@@ -23,58 +24,156 @@ export interface ResourceRequest {
   impact: 'Standard' | 'High'
 }
 
+export interface OverviewActivity {
+  id: string
+  time: string
+  actor: string
+  action: string
+  target: string
+  detail: string
+  level: 'info' | 'warning' | 'security'
+}
+
+export interface Checkpoint {
+  tone: 'ok' | 'warning'
+  title: string
+  detail: string
+  route: string
+  action: string
+}
+
+interface OverviewResponse {
+  organization: {
+    name: string
+    legalName: string
+    facilityReference: string
+    facilityRenewsAt: string | null
+    verification: string
+    environment: string
+  }
+  capacity: ReturnType<typeof emptyCapacity>
+  workloads: OverviewWorkload[]
+  requests: ResourceRequest[]
+  pendingRequests: number
+  activity: OverviewActivity[]
+  checkpoints: Checkpoint[]
+}
+
+const API_URL = import.meta.env.VITE_API_URL ?? ''
+
+async function api<T>(path: string): Promise<T> {
+  // Change this if your app keeps the token somewhere else
+  const token = localStorage.getItem('token')
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.message ?? `Request failed (${res.status})`)
+  }
+  return res.json() as Promise<T>
+}
+
+const emptyOrganization = () => ({
+  name: '', legalName: '', facilityReference: '', facilityRenewsAt: '—', verification: '—', environment: '',
+})
+
+const emptyCapacity = () => ({
+  cpuHoursUsed: 0, cpuHoursAllocated: 0,
+  gpuHoursUsed: 0, gpuHoursAllocated: 0,
+  activeVms: 0, vmLimit: 0,
+  databases: 0, databaseLimit: 0,
+  storageUsedGb: 0, storageLimitGb: 0,
+})
+
+const timeAgo = (iso: string) => {
+  const mins = Math.max(0, Math.floor((Date.now() - +new Date(iso)) / 60000))
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins} min ago`
+  if (mins < 1440) return `${Math.floor(mins / 60)} h ago`
+  return `${Math.floor(mins / 1440)} d ago`
+}
+
+/** Time of day for today's events, otherwise the date */
+const eventTime = (iso: string) => {
+  const d = new Date(iso)
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString('en-GB')
+    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
+}
+
+const longDate = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'
+
 export const useOrganizationOverviewStore = defineStore('org-overview', () => {
-  const organization = ref({
-    name: 'NextGen Gaming',
-    legalName: 'NextGen Gaming Limited',
-    facilityReference: 'SF-NGG-2026-001',
-    facilityRenewsAt: '01 Jan 2027',
-    verification: 'In review',
-    environment: 'Production',
-  })
+  const orgStore = useOrgStore()
 
-  // Demonstration values. Replace with organization, billing and IAM API responses.
-  const capacity = ref({
-    cpuHoursUsed: 4820,
-    cpuHoursAllocated: 10000,
-    gpuHoursUsed: 324,
-    gpuHoursAllocated: 1000,
-    activeVms: 8,
-    vmLimit: 20,
-    databases: 3,
-    databaseLimit: 8,
-    storageUsedGb: 680,
-    storageLimitGb: 2000,
-  })
+  const organization = ref(emptyOrganization())
+  const capacity = ref(emptyCapacity())
+  const workloads = ref<OverviewWorkload[]>([])
+  const requests = ref<ResourceRequest[]>([])
+  const pendingRequests = ref(0)
+  const activity = ref<OverviewActivity[]>([])
+  const checkpoints = ref<Checkpoint[]>([])
+  const loading = ref(false)
+  const error = ref<string | null>(null)
 
-  const workloads = ref<OverviewWorkload[]>([
-    { id: 'vm-1042', name: 'game-api-prod-01', service: 'EC2', owner: 'Mike', state: 'Running', usage: '4 vCPU · 16 GB RAM', updatedAt: '2 min ago' },
-    { id: 'vm-1038', name: 'matchmaking-worker', service: 'EC2', owner: 'Sarah', state: 'Running', usage: '8 vCPU · 32 GB RAM', updatedAt: '5 min ago' },
-    { id: 'db-0021', name: 'game_sessions', service: 'RDS', owner: 'John', state: 'Running', usage: 'PostgreSQL · 4 GB RAM', updatedAt: '8 min ago' },
-    { id: 's3-0014', name: 'player-assets', service: 'S3', owner: 'Mike', state: 'Running', usage: '214 GB stored', updatedAt: '14 min ago' },
-    { id: 'vm-1051', name: 'gpu-inference-test', service: 'EC2', owner: 'Sarah', state: 'Provisioning', usage: '1 GPU slice · 8 vCPU', updatedAt: '1 min ago' },
-  ])
+  let latestRequest = 0
+  let loadedOrgId: string | null = null
 
-  const requests = ref<ResourceRequest[]>([
-    { id: 'REQ-208', requester: 'Peter', summary: 'VM · 8 vCPU, 16 GB RAM', requestedAt: '12 min ago', state: 'Pending', impact: 'High' },
-    { id: 'REQ-205', requester: 'Grace', summary: 'RDS · PostgreSQL database', requestedAt: '46 min ago', state: 'Pending', impact: 'Standard' },
-    { id: 'REQ-201', requester: 'Mike', summary: 'GPU VM · 1 GPU slice', requestedAt: 'Yesterday', state: 'Approved', impact: 'High' },
-  ])
+  async function fetchOverview() {
+    const requestId = ++latestRequest
+    const orgId = orgStore.activeOrg?.id
+    error.value = null
 
-  const activity = ref([
-    { id: 'a1', time: '09:42:18', actor: 'Mike', action: 'Provisioned VM', target: 'game-api-prod-01', detail: '4 vCPU · 16 GB RAM', level: 'info' },
-    { id: 'a2', time: '09:36:02', actor: 'Sarah', action: 'Started VM', target: 'matchmaking-worker', detail: 'vm-1038', level: 'info' },
-    { id: 'a3', time: '09:18:44', actor: 'System', action: 'GPU allocation threshold', target: 'GPU facility', detail: '32.4% of monthly allocation used', level: 'warning' },
-    { id: 'a4', time: '08:51:09', actor: 'John', action: 'Granted permission', target: 'Peter', detail: 'rds.database.provision', level: 'security' },
-  ])
+    // Never show one organization's position under another's name
+    if (orgId !== loadedOrgId) {
+      organization.value = emptyOrganization()
+      capacity.value = emptyCapacity()
+      workloads.value = []
+      requests.value = []
+      pendingRequests.value = 0
+      activity.value = []
+      checkpoints.value = []
+      loadedOrgId = null
+    }
+    if (!orgId) {
+      loading.value = false
+      return
+    }
+
+    loading.value = true
+    try {
+      const data = await api<OverviewResponse>(`/api/orgs/${encodeURIComponent(orgId)}/overview`)
+      if (requestId !== latestRequest) return
+      organization.value = { ...data.organization, facilityRenewsAt: longDate(data.organization.facilityRenewsAt) }
+      capacity.value = data.capacity
+      workloads.value = data.workloads.map(w => ({ ...w, updatedAt: timeAgo(w.updatedAt) }))
+      requests.value = data.requests.map(r => ({ ...r, requestedAt: timeAgo(r.requestedAt) }))
+      pendingRequests.value = data.pendingRequests
+      activity.value = data.activity.map(a => ({ ...a, time: eventTime(a.time) }))
+      checkpoints.value = data.checkpoints
+      loadedOrgId = orgId
+    } catch (e) {
+      if (requestId !== latestRequest) return
+      error.value = e instanceof Error ? e.message : 'Could not load the overview.'
+    } finally {
+      if (requestId === latestRequest) loading.value = false
+    }
+  }
 
   const cpuPercent = computed(() => capacity.value.cpuHoursAllocated ? capacity.value.cpuHoursUsed / capacity.value.cpuHoursAllocated * 100 : 0)
   const gpuPercent = computed(() => capacity.value.gpuHoursAllocated ? capacity.value.gpuHoursUsed / capacity.value.gpuHoursAllocated * 100 : 0)
-  const pendingRequests = computed(() => requests.value.filter(item => item.state === 'Pending').length)
 
   function formatNumber(value: number) {
     return new Intl.NumberFormat('en-KE', { maximumFractionDigits: 0 }).format(value)
   }
 
-  return { organization, capacity, workloads, requests, activity, cpuPercent, gpuPercent, pendingRequests, formatNumber }
+  // Loads on first use, and again when the organization changes
+  watch(() => orgStore.activeOrg?.id, fetchOverview, { immediate: true })
+
+  return {
+    organization, capacity, workloads, requests, pendingRequests, activity, checkpoints, loading, error,
+    cpuPercent, gpuPercent, formatNumber, fetchOverview,
+  }
 })

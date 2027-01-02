@@ -1,6 +1,7 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { auditEventDefinitions, type AuditCategory, type AuditSeverity } from '../config/auditEvents'
+import { useOrgStore } from './orgStore'
 
 export interface AuditEvent {
   id: string
@@ -17,19 +18,39 @@ export interface AuditEvent {
   metadata?: Record<string, string>
 }
 
-const sampleEvents: AuditEvent[] = [
-  { id: 'evt-1008', type: 'ec2.vm.crashed', actor: 'Serwin Compute', actorEmail: 'system@serwin', actorType: 'System', target: 'ngg-matchmaking-02', description: 'VM health check failed and the instance was marked as crashed.', resourceId: 'vm-0281', ipAddress: 'Internal', timestamp: '2026-12-22T13:42:00Z', requestId: 'req-82ac', metadata: { host: 'golang-core', reason: 'Guest agent heartbeat timeout' } },
-  { id: 'evt-1007', type: 'iam.permission.granted', actor: 'John Kamau', actorEmail: 'john@nextgengaming.com', actorType: 'Founder', target: 'Mike Otieno', description: 'Granted ec2.vm.gpu.provision permission.', ipAddress: '41.90.12.10', timestamp: '2026-12-22T12:18:00Z', requestId: 'req-82ab', metadata: { permission: 'ec2.vm.gpu.provision', scope: 'organization' } },
-  { id: 'evt-1006', type: 'ec2.vm.provisioned', actor: 'Serwin Compute', actorEmail: 'system@serwin', actorType: 'System', target: 'ngg-render-01', description: 'VM successfully provisioned after approval by John Kamau.', resourceId: 'vm-0279', ipAddress: 'Internal', timestamp: '2026-12-22T11:50:00Z', requestId: 'req-829f', metadata: { vcpu: '8', memory: '32 GB', gpu: 'gpu-shared' } },
-  { id: 'evt-1005', type: 'ec2.vm.requested', actor: 'Mike Otieno', actorEmail: 'mike@nextgengaming.com', actorType: 'Associate', target: 'ngg-render-01', description: 'Requested an 8 vCPU GPU virtual machine.', resourceId: 'request-091', ipAddress: '41.90.12.18', timestamp: '2026-12-22T11:32:00Z', requestId: 'req-829f', metadata: { vcpu: '8', memory: '32 GB', gpu: 'gpu-shared' } },
-  { id: 'evt-1004', type: 'rds.database.crashed', actor: 'Serwin RDS', actorEmail: 'system@serwin', actorType: 'System', target: 'ngg-staging-db', description: 'Database became unavailable. Automated recovery was initiated.', resourceId: 'db-0032', ipAddress: 'Internal', timestamp: '2026-12-21T19:05:00Z', requestId: 'req-8291', metadata: { state: 'unavailable', recovery: 'initiated' } },
-  { id: 'evt-1003', type: 's3.bucket.created', actor: 'Sarah Wanjiku', actorEmail: 'sarah@nextgengaming.com', actorType: 'Associate', target: 'ngg-game-assets', description: 'Created an object storage bucket.', resourceId: 'bucket-0017', ipAddress: '41.90.12.20', timestamp: '2026-12-21T14:20:00Z', requestId: 'req-8280' },
-  { id: 'evt-1002', type: 'lambda.function.deployed', actor: 'Mike Otieno', actorEmail: 'mike@nextgengaming.com', actorType: 'Associate', target: 'matchmaking-worker', description: 'Deployed function version 4.', resourceId: 'fn-0011', ipAddress: '41.90.12.18', timestamp: '2026-12-20T16:14:00Z', requestId: 'req-8260', metadata: { version: '4', runtime: 'python3.10' } },
-  { id: 'evt-1001', type: 'member.invited', actor: 'John Kamau', actorEmail: 'john@nextgengaming.com', actorType: 'Founder', target: 'Peter Mwangi', description: 'Invited a new associate to the organization.', ipAddress: '41.90.12.10', timestamp: '2026-12-20T09:00:00Z', requestId: 'req-8240' },
-]
+interface AuditPage {
+  events: AuditEvent[]
+  nextCursor: string | null
+}
+
+const PAGE_SIZE = 500
+const MAX_EVENTS = 2000
+
+const API_URL = import.meta.env.VITE_API_URL ?? ''
+
+async function api<T>(path: string): Promise<T> {
+  // Change this if your app keeps the token somewhere else
+  const token = localStorage.getItem('token')
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.message ?? `Request failed (${res.status})`)
+  }
+  return res.json() as Promise<T>
+}
+
+/** The calendar day in the viewer's time zone, as YYYY-MM-DD */
+const localDay = (iso: string) => {
+  const d = new Date(iso)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 export const useAuditLogsStore = defineStore('org-audit-logs', () => {
-  const events = ref<AuditEvent[]>(sampleEvents)
+  const orgStore = useOrgStore()
+
+  const events = ref<AuditEvent[]>([])
   const search = ref('')
   const category = ref<AuditCategory>('All events')
   const severity = ref<'All' | AuditSeverity>('All')
@@ -37,6 +58,60 @@ export const useAuditLogsStore = defineStore('org-audit-logs', () => {
   const dateFrom = ref('')
   const dateTo = ref('')
   const selectedEvent = ref<AuditEvent | null>(null)
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+  /** True when more events exist than were loaded */
+  const truncated = ref(false)
+
+  let latestRequest = 0
+  let loadedOrgId: string | null = null
+
+  async function fetchEvents() {
+    const requestId = ++latestRequest
+    const orgId = orgStore.activeOrg?.id
+    error.value = null
+
+    // Never show one organization's activity under another's name
+    if (orgId !== loadedOrgId) {
+      events.value = []
+      selectedEvent.value = null
+      truncated.value = false
+      loadedOrgId = null
+    }
+    if (!orgId) {
+      loading.value = false
+      return
+    }
+
+    loading.value = true
+    try {
+      const query = new URLSearchParams({ limit: String(PAGE_SIZE) })
+      if (dateFrom.value) query.set('from', new Date(`${dateFrom.value}T00:00:00`).toISOString())
+      if (dateTo.value) query.set('to', new Date(`${dateTo.value}T23:59:59.999`).toISOString())
+
+      const loaded: AuditEvent[] = []
+      let cursor: string | null = null
+      do {
+        if (cursor) query.set('cursor', cursor)
+        const page: AuditPage = await api<AuditPage>(
+          `/api/orgs/${encodeURIComponent(orgId)}/audit-events?${query}`)
+        if (requestId !== latestRequest) return
+        loaded.push(...page.events)
+        cursor = page.nextCursor
+      } while (cursor && loaded.length < MAX_EVENTS)
+
+      events.value = loaded
+      truncated.value = cursor !== null
+      loadedOrgId = orgId
+    } catch (e) {
+      if (requestId !== latestRequest) return
+      events.value = []
+      truncated.value = false
+      error.value = e instanceof Error ? e.message : 'Could not load audit logs.'
+    } finally {
+      if (requestId === latestRequest) loading.value = false
+    }
+  }
 
   function definition(type: string) {
     return auditEventDefinitions[type] ?? {
@@ -52,7 +127,7 @@ export const useAuditLogsStore = defineStore('org-audit-logs', () => {
     const matchesCategory = category.value === 'All events' || def.category === category.value
     const matchesSeverity = severity.value === 'All' || def.severity === severity.value
     const matchesActor = actor.value === 'All' || event.actorType === actor.value
-    const date = event.timestamp.slice(0, 10)
+    const date = localDay(event.timestamp)
     return matchesSearch && matchesCategory && matchesSeverity && matchesActor
       && (!dateFrom.value || date >= dateFrom.value)
       && (!dateTo.value || date <= dateTo.value)
@@ -75,7 +150,12 @@ export const useAuditLogsStore = defineStore('org-audit-logs', () => {
       event.timestamp, definition(event.type).label, event.actor, event.actorType,
       event.target, event.description, event.resourceId ?? '', event.requestId,
     ])
-    const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
+    // A leading quote stops spreadsheets running user-supplied text as a formula
+    const escape = (value: string) => {
+      const text = String(value)
+      const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+      return `"${safe.replace(/"/g, '""')}"`
+    }
     const csv = [header, ...rows].map(row => row.map(escape).join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -86,8 +166,12 @@ export const useAuditLogsStore = defineStore('org-audit-logs', () => {
     URL.revokeObjectURL(url)
   }
 
+  // Loads on first use, and again when the organization or date range changes
+  watch([() => orgStore.activeOrg?.id, dateFrom, dateTo], fetchEvents, { immediate: true })
+
   return {
     events, search, category, severity, actor, dateFrom, dateTo, selectedEvent,
-    filteredEvents, definition, openEvent, closeEvent, clearFilters, exportCsv,
+    loading, error, truncated,
+    fetchEvents, filteredEvents, definition, openEvent, closeEvent, clearFilters, exportCsv,
   }
 })

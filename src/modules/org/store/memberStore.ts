@@ -12,9 +12,19 @@ export interface OrgMember {
     email: string
     type: MemberType
     status: MemberStatus
-    /** service.resource.action, e.g. ec2.vm.gpu.provision */
+    /** Permission IDs returned by the organization API. */
     permissions: string[]
 }
+
+interface MemberResponseDto {
+    id: string
+    name: string
+    email: string
+    type: string
+    status: string
+    permissions: string[]
+}
+
 export interface SuspendOptions {
     deleteBuckets: boolean
     releaseVms: boolean
@@ -32,47 +42,63 @@ export const useMemberStore = defineStore('orgMembers', () => {
     const members = ref<OrgMember[]>([])
     const loading = ref(false)
     const loaded = ref(false)
+    const error = ref('')
+    let latestRequest = 0
 
     async function fetchMembers() {
-        loading.value = true
-        try {
-            // TODO: GET /api/orgs/:orgId/members
-            await new Promise(r => setTimeout(r, 400))
-            members.value = [
-                {
-                    id: 'm-1', name: 'John', email: 'john@nextgengames.com',
-                    type: 'founder', status: 'active', permissions: [],
-                },
-                {
-                    id: 'm-2', name: 'Mike', email: 'mike@nextgengames.com',
-                    type: 'associate', status: 'active',
-                    permissions: [
-                        'ec2.vm.provision', 'ec2.vm.gpu.provision', 'ec2.vm.start', 'ec2.vm.stop',
-                        'rds.database.provision', 's3.bucket.provision',
-                    ],
-                },
-                {
-                    id: 'm-3', name: 'Sarah', email: 'sarah@nextgengames.com',
-                    type: 'associate', status: 'active',
-                    permissions: ['ec2.vm.provision', 'rds.database.connect', 'rds.database.admin', 's3.bucket.provision'],
-                },
-                {
-                    id: 'm-4', name: 'Grace', email: 'grace@nextgengames.com',
-                    type: 'associate', status: 'suspended',
-                    permissions: ['ec2.vm.start', 'ec2.vm.stop'],
-                },
-                {
-                    id: 'm-5', name: 'Peter', email: 'peter@nextgengames.com',
-                    type: 'associate', status: 'pending', permissions: [],
-                },
-            ]
-            loaded.value = true
-        } finally {
+        const requestId = ++latestRequest
+        const orgId = useOrgStore().activeOrg?.id
+
+        if (!orgId) {
+            members.value = []
+            loaded.value = false
             loading.value = false
+            error.value = ''
+            return
+        }
+
+        loading.value = true
+        loaded.value = false
+        error.value = ''
+        try {
+            const { data } = await apiClient.get<MemberResponseDto[]>(
+                `/api/orgs/${encodeURIComponent(orgId)}/members`,
+            )
+            if (requestId !== latestRequest) return
+            if (!Array.isArray(data)) throw new Error('Unexpected response from the organization members service.')
+
+            members.value = data.map(toMember)
+            loaded.value = true
+        } catch (e) {
+            if (requestId !== latestRequest) return
+            members.value = []
+            error.value = e instanceof Error ? e.message : 'Could not load organization members.'
+        } finally {
+            if (requestId === latestRequest) loading.value = false
         }
     }
 
-
+    function toMember(dto: MemberResponseDto): OrgMember {
+        const type = dto.type.toLowerCase()
+        const status = dto.status.toLowerCase()
+        if (type !== 'founder' && type !== 'associate') {
+            throw new Error(`Unknown member type: ${dto.type}`)
+        }
+        if (status !== 'active' && status !== 'suspended' && status !== 'pending') {
+            throw new Error(`Unknown member status: ${dto.status}`)
+        }
+        if (!Array.isArray(dto.permissions) || !dto.permissions.every(p => typeof p === 'string')) {
+            throw new Error(`Invalid permissions for member ${dto.id}`)
+        }
+        return {
+            id: dto.id,
+            name: dto.name,
+            email: dto.email,
+            type,
+            status,
+            permissions: dto.permissions,
+        }
+    }
 
 async function suspendMember(id: string, options: SuspendOptions) {
     // TODO: POST /api/orgs/:orgId/members/:id/suspend
@@ -122,5 +148,8 @@ async function inviteMember(email: string): Promise<OrgMember> {
 
     const byId = (id: string) => members.value.find(m => m.id === id)
 
-    return { members, loading, loaded, fetchMembers, inviteMember, setPermissions,byId,reactivateMember,suspendMember }
+    return {
+        members, loading, loaded, error, fetchMembers, inviteMember, setPermissions,
+        byId, reactivateMember, suspendMember,
+    }
 })

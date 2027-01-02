@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { facilityDefs, type FacilityKey } from '../config/facility'
+import type { FacilityKey } from '../config/facility'
+import { totalAllowance, type Facility } from './facilityStore'
+import { useOrgStore } from './orgStore'
 
 export type RequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
 export type RequestTerm = 'one_time' | 'recurring'
@@ -35,103 +37,125 @@ export interface NewRequestPayload {
 export const isPartial = (r: ResourceRequest) =>
     r.status === 'approved' && r.items.some(i => (i.approved ?? 0) < i.requested)
 
-/* ---------------- mock data ---------------- */
-const ago = (days: number, hours = 0) => new Date(Date.now() - days * 864e5 - hours * 36e5).toISOString()
-const delay = (ms: number) => new Promise(r => setTimeout(r, ms))
+/* ---------------- api ---------------- */
+const API_URL = import.meta.env.VITE_API_URL ?? ''
 
-const seed = (): ResourceRequest[] => [
-    {
-        id: 'rq-4', ref: 'REQ-1004', term: 'recurring', requestedBy: 'john', status: 'pending', createdAt: ago(2),
-        items: [{ key: 'gpu_hours', requested: 500 }, { key: 'cpu_hours', requested: 1000 }],
-        justification: 'We are starting nightly training runs for the player-churn model and need more GPU capacity every month.',
-        events: [{ at: ago(2), label: 'Submitted' }, { at: ago(1, 6), label: 'Under review' }],
-    },
-    {
-        id: 'rq-3', ref: 'REQ-1003', term: 'one_time', requestedBy: 'john', status: 'approved', createdAt: ago(20), decidedAt: ago(19),
-        items: [{ key: 'storage_gb', requested: 500, approved: 500 }],
-        justification: 'One-off import of historical game build archives.',
-        decisionNote: 'Approved as requested.',
-        events: [{ at: ago(20), label: 'Submitted' }, { at: ago(19, 12), label: 'Under review' }, { at: ago(19), label: 'Approved', note: 'Approved as requested.' }],
-    },
-    {
-        id: 'rq-2', ref: 'REQ-1002', term: 'recurring', requestedBy: 'john', status: 'approved', createdAt: ago(45), decidedAt: ago(42),
-        items: [{ key: 'gpu_hours', requested: 300, approved: 200 }],
-        justification: 'Extra GPU hours for the game-server load testing programme.',
-        decisionNote: 'Approved for 200 hours. Request again with usage figures if you need more.',
-        events: [{ at: ago(45), label: 'Submitted' }, { at: ago(43), label: 'Under review' }, { at: ago(42), label: 'Approved', note: 'Approved for 200 hours. Request again with usage figures if you need more.' }],
-    },
-    {
-        id: 'rq-1', ref: 'REQ-1001', term: 'recurring', requestedBy: 'john', status: 'rejected', createdAt: ago(70), decidedAt: ago(68),
-        items: [{ key: 'lambda_hours', requested: 100 }],
-        justification: 'Planned migration of matchmaking jobs to functions.',
-        decisionNote: 'Current Lambda allowance is not yet fully used.',
-        events: [{ at: ago(70), label: 'Submitted' }, { at: ago(68), label: 'Declined', note: 'Current Lambda allowance is not yet fully used.' }],
-    },
-    {
-        id: 'rq-0', ref: 'REQ-1000', term: 'one_time', requestedBy: 'john', status: 'cancelled', createdAt: ago(90),
-        items: [{ key: 'network_gb', requested: 200 }],
-        justification: 'Launch event traffic. No longer needed.',
-        events: [{ at: ago(90), label: 'Submitted' }, { at: ago(89), label: 'Cancelled by requester' }],
-    },
-]
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+    // Change this if your app keeps the token somewhere else
+    const token = localStorage.getItem('token')
+    const res = await fetch(`${API_URL}${path}`, {
+        ...init,
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    })
+    if (!res.ok) {
+        const body = await res.json().catch(() => null)
+        throw new Error(body?.message ?? `Request failed (${res.status})`)
+    }
+    return res.json() as Promise<T>
+}
 
-const mockFacility = (): Record<FacilityKey, FacilityUsage> => ({
-    cpu_hours: { allowance: 10000, used: 7420 },
-    gpu_hours: { allowance: 1000, used: 824 },
-    storage_gb: { allowance: 2000, used: 1310 },
-    lambda_hours: { allowance: 500, used: 120 },
-    network_gb: { allowance: 1000, used: 410 },
+const emptyFacility = (): Record<FacilityKey, FacilityUsage> => ({
+    cpu_hours: { allowance: 0, used: 0 },
+    gpu_hours: { allowance: 0, used: 0 },
+    storage_gb: { allowance: 0, used: 0 },
+    lambda_hours: { allowance: 0, used: 0 },
+    network_gb: { allowance: 0, used: 0 },
 })
 
 /* ---------------- store ---------------- */
 export const useResourceRequestStore = defineStore('orgResourceRequests', () => {
+    const orgStore = useOrgStore()
+
     const requests = ref<ResourceRequest[]>([])
-    const facility = ref<Record<FacilityKey, FacilityUsage>>(mockFacility())
+    const facility = ref(emptyFacility())
     const loading = ref(false)
     const loaded = ref(false)
+    const error = ref<string | null>(null)
+
+    let latestRequest = 0
+    let loadedOrgId: string | null = null
+
+    const orgPath = (orgId: string) => `/api/orgs/${encodeURIComponent(orgId)}`
+
+    function activeOrgId(): string {
+        const orgId = orgStore.activeOrg?.id
+        if (!orgId) throw new Error('No organization selected.')
+        return orgId
+    }
+
+    /** Insert or replace, ignoring answers for an organization no longer on screen */
+    function upsert(orgId: string, r: ResourceRequest) {
+        if (orgId !== orgStore.activeOrg?.id) return
+        const i = requests.value.findIndex(x => x.id === r.id)
+        if (i === -1) requests.value.unshift(r)
+        else requests.value[i] = r
+    }
 
     async function fetchRequests() {
+        const requestId = ++latestRequest
+        const orgId = orgStore.activeOrg?.id
+        error.value = null
+
+        // Never show one organization's requests under another's name
+        if (orgId !== loadedOrgId) {
+            requests.value = []
+            facility.value = emptyFacility()
+            loaded.value = false
+            loadedOrgId = null
+        }
+        if (!orgId) {
+            loading.value = false
+            return
+        }
+
         loading.value = true
         try {
-            // TODO: GET /api/orgs/:orgId/resource-requests and GET /api/orgs/:orgId/facility
-            await delay(400)
-            requests.value = seed()
-            facility.value = mockFacility()
+            const [list, facilities] = await Promise.all([
+                api<ResourceRequest[]>(`${orgPath(orgId)}/resource-requests`),
+                api<Record<FacilityKey, Facility>>(`${orgPath(orgId)}/facilities`),
+            ])
+            if (requestId !== latestRequest) return
+
+            const usage = emptyFacility()
+            for (const key of Object.keys(usage) as FacilityKey[]) {
+                const f = facilities[key]
+                usage[key] = { allowance: totalAllowance(f), used: f.consumed + f.reserved }
+            }
+            requests.value = list
+            facility.value = usage
             loaded.value = true
+            loadedOrgId = orgId
+        } catch (e) {
+            if (requestId !== latestRequest) return
+            error.value = e instanceof Error ? e.message : 'Could not load requests.'
         } finally {
-            loading.value = false
+            if (requestId === latestRequest) loading.value = false
         }
     }
 
     async function createRequest(p: NewRequestPayload): Promise<ResourceRequest> {
-        // TODO: POST /api/orgs/:orgId/resource-requests
-        await delay(600)
-        const now = new Date().toISOString()
-        const created: ResourceRequest = {
-            id: crypto.randomUUID(),
-            ref: `REQ-${1005 + requests.value.length}`,
-            items: p.items,
-            term: p.term,
-            justification: p.justification,
-            requestedBy: p.requestedBy,
-            createdAt: now,
-            status: 'pending',
-            events: [{ at: now, label: 'Submitted' }],
-        }
-        requests.value.unshift(created)
+        const orgId = activeOrgId()
+        // The server takes the requester from the signed-in user
+        const { items, term, justification } = p
+        const created = await api<ResourceRequest>(`${orgPath(orgId)}/resource-requests`, {
+            method: 'POST',
+            body: JSON.stringify({ items, term, justification }),
+        })
+        upsert(orgId, created)
         return created
     }
 
     async function cancelRequest(id: string) {
-        // TODO: POST /api/orgs/:orgId/resource-requests/:id/cancel (only valid while pending)
-        await delay(400)
-        const r = requests.value.find(x => x.id === id)
-        if (!r || r.status !== 'pending') throw new Error('Only pending requests can be cancelled.')
-        r.status = 'cancelled'
-        r.events.push({ at: new Date().toISOString(), label: 'Cancelled by requester' })
+        const orgId = activeOrgId()
+        const updated = await api<ResourceRequest>(
+            `${orgPath(orgId)}/resource-requests/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+        upsert(orgId, updated)
     }
 
     const byId = (id: string) => requests.value.find(r => r.id === id)
 
-    return { requests, facility, loading, loaded, fetchRequests, createRequest, cancelRequest, byId }
+    return { requests, facility, loading, loaded, error, fetchRequests, createRequest, cancelRequest, byId }
 })

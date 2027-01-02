@@ -1,5 +1,6 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { useOrgStore } from './orgStore'
 
 export type InfrastructureService = 'EC2' | 'RDS' | 'S3' | 'Lambda' | 'SageMaker'
 export type InfrastructureStatus = 'Healthy' | 'Degraded' | 'Provisioning' | 'Stopped'
@@ -19,37 +20,118 @@ export interface ResourceRecord {
   updatedAt: string
 }
 
+export interface ServiceSummary {
+  name: string
+  key: InfrastructureService
+  state: InfrastructureStatus
+  resources: number
+  note: string
+}
+
+/** null = the metric is not available, which is different from zero */
+export interface Capacity {
+  cpu: { totalCores: number; allocatedCores: number; observedPercent: number | null; peakPercent: number | null }
+  memory: { totalGb: number; allocatedGb: number; observedGb: number | null; peakGb: number | null }
+  gpu: { totalSlices: number; allocatedSlices: number; observedPercent: number | null; peakPercent: number | null }
+  storage: { totalGb: number; usedGb: number; reservedGb: number }
+  network: { inboundGb: number | null; outboundGb: number | null; egressLimitGb: number }
+}
+
+export interface Observation {
+  tone: 'warning' | 'info'
+  title: string
+  text: string
+}
+
+interface InfrastructureResponse {
+  capacity: Capacity
+  services: ServiceSummary[]
+  resources: ResourceRecord[]
+  observations: Observation[]
+}
+
+const API_URL = import.meta.env.VITE_API_URL ?? ''
+
+async function api<T>(path: string): Promise<T> {
+  // Change this if your app keeps the token somewhere else
+  const token = localStorage.getItem('token')
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.message ?? `Request failed (${res.status})`)
+  }
+  return res.json() as Promise<T>
+}
+
+const emptyCapacity = (): Capacity => ({
+  cpu: { totalCores: 0, allocatedCores: 0, observedPercent: null, peakPercent: null },
+  memory: { totalGb: 0, allocatedGb: 0, observedGb: null, peakGb: null },
+  gpu: { totalSlices: 0, allocatedSlices: 0, observedPercent: null, peakPercent: null },
+  storage: { totalGb: 0, usedGb: 0, reservedGb: 0 },
+  network: { inboundGb: null, outboundGb: null, egressLimitGb: 0 },
+})
+
+const timeAgo = (iso: string) => {
+  const mins = Math.max(0, Math.floor((Date.now() - +new Date(iso)) / 60000))
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins} min ago`
+  if (mins < 1440) return `${Math.floor(mins / 60)} h ago`
+  return `${Math.floor(mins / 1440)} d ago`
+}
+
 export const useOrganizationInfrastructureStore = defineStore('org-infrastructure', () => {
+  const orgStore = useOrgStore()
+
   const period = ref<'1h' | '24h' | '7d' | '30d'>('24h')
   const selectedService = ref<'All' | InfrastructureService>('All')
 
-  // Illustrative telemetry snapshots, not live host measurements.
-  const capacity = ref({
-    cpu: { totalCores: 160, allocatedCores: 72, observedPercent: 46, peakPercent: 71 },
-    memory: { totalGb: 512, allocatedGb: 286, observedGb: 214, peakGb: 338 },
-    gpu: { totalSlices: 8, allocatedSlices: 3, observedPercent: 38, peakPercent: 62 },
-    storage: { totalGb: 10000, usedGb: 3260, reservedGb: 1200 },
-    network: { inboundGb: 184, outboundGb: 612, egressLimitGb: 2000 },
-  })
+  const capacity = ref<Capacity>(emptyCapacity())
+  const services = ref<ServiceSummary[]>([])
+  const resources = ref<ResourceRecord[]>([])
+  const observations = ref<Observation[]>([])
+  const loading = ref(false)
+  const error = ref<string | null>(null)
 
-  const services = ref([
-    { name: 'EC2 Compute', key: 'EC2' as InfrastructureService, state: 'Healthy' as InfrastructureStatus, resources: 8, note: '8 running · 2 stopped' },
-    { name: 'RDS Databases', key: 'RDS' as InfrastructureService, state: 'Healthy' as InfrastructureStatus, resources: 3, note: '3 available · 0 failing over' },
-    { name: 'S3 Object Storage', key: 'S3' as InfrastructureService, state: 'Healthy' as InfrastructureStatus, resources: 4, note: '4 buckets · 0 policy errors' },
-    { name: 'Lambda Functions', key: 'Lambda' as InfrastructureService, state: 'Healthy' as InfrastructureStatus, resources: 12, note: '12 deployed · 0 failed deployments' },
-    { name: 'SageMaker Projects', key: 'SageMaker' as InfrastructureService, state: 'Degraded' as InfrastructureStatus, resources: 2, note: '1 training queue delayed' },
-  ])
+  let latestRequest = 0
+  let loadedOrgId: string | null = null
 
-  const resources = ref<ResourceRecord[]>([
-    { id: 'vm-1042', name: 'game-api-prod-01', service: 'EC2', owner: 'Mike', status: 'Healthy', cpu: 4, memoryGb: 16, storageGb: 80, networkGb: 42, region: 'KE-N1', updatedAt: '2 min ago' },
-    { id: 'vm-1038', name: 'matchmaking-worker', service: 'EC2', owner: 'Sarah', status: 'Healthy', cpu: 8, memoryGb: 32, storageGb: 120, networkGb: 86, region: 'KE-N1', updatedAt: '5 min ago' },
-    { id: 'vm-1051', name: 'gpu-inference-test', service: 'EC2', owner: 'Sarah', status: 'Provisioning', cpu: 8, memoryGb: 32, gpu: 1, storageGb: 100, networkGb: 0, region: 'KE-N1', updatedAt: '1 min ago' },
-    { id: 'db-0021', name: 'game_sessions', service: 'RDS', owner: 'John', status: 'Healthy', memoryGb: 4, storageGb: 250, networkGb: 118, region: 'KE-N1', updatedAt: '8 min ago' },
-    { id: 'db-0024', name: 'player_profiles', service: 'RDS', owner: 'Mike', status: 'Healthy', memoryGb: 8, storageGb: 420, networkGb: 64, region: 'KE-N1', updatedAt: '11 min ago' },
-    { id: 's3-0014', name: 'player-assets', service: 'S3', owner: 'Mike', status: 'Healthy', storageGb: 214, networkGb: 176, region: 'KE-N1', updatedAt: '14 min ago' },
-    { id: 'fn-0082', name: 'thumbnail-worker', service: 'Lambda', owner: 'Sarah', status: 'Healthy', networkGb: 12, region: 'KE-N1', updatedAt: '18 min ago' },
-    { id: 'sm-0007', name: 'recommendation-model-v2', service: 'SageMaker', owner: 'John', status: 'Degraded', gpu: 2, memoryGb: 48, storageGb: 310, networkGb: 22, region: 'KE-N1', updatedAt: '23 min ago' },
-  ])
+  async function fetchInfrastructure() {
+    const requestId = ++latestRequest
+    const orgId = orgStore.activeOrg?.id
+    error.value = null
+
+    // Never show one organization's resources under another's name
+    if (orgId !== loadedOrgId) {
+      capacity.value = emptyCapacity()
+      services.value = []
+      resources.value = []
+      observations.value = []
+      loadedOrgId = null
+    }
+    if (!orgId) {
+      loading.value = false
+      return
+    }
+
+    loading.value = true
+    try {
+      const data = await api<InfrastructureResponse>(
+        `/api/orgs/${encodeURIComponent(orgId)}/infrastructure?period=${period.value}`)
+      if (requestId !== latestRequest) return
+      capacity.value = data.capacity
+      services.value = data.services
+      resources.value = data.resources.map(r => ({ ...r, updatedAt: timeAgo(r.updatedAt) }))
+      observations.value = data.observations
+      loadedOrgId = orgId
+    } catch (e) {
+      if (requestId !== latestRequest) return
+      error.value = e instanceof Error ? e.message : 'Could not load infrastructure.'
+    } finally {
+      if (requestId === latestRequest) loading.value = false
+    }
+  }
 
   const filteredResources = computed(() => selectedService.value === 'All'
     ? resources.value
@@ -58,11 +140,18 @@ export const useOrganizationInfrastructureStore = defineStore('org-infrastructur
   const totalStoragePercent = computed(() => capacity.value.storage.totalGb
     ? capacity.value.storage.usedGb / capacity.value.storage.totalGb * 100 : 0)
   const egressPercent = computed(() => capacity.value.network.egressLimitGb
-    ? capacity.value.network.outboundGb / capacity.value.network.egressLimitGb * 100 : 0)
+    ? (capacity.value.network.outboundGb ?? 0) / capacity.value.network.egressLimitGb * 100 : 0)
 
-  function format(value: number, digits = 0) {
+  function format(value: number | null, digits = 0) {
+    if (value === null || !Number.isFinite(value)) return '—'
     return new Intl.NumberFormat('en-KE', { maximumFractionDigits: digits }).format(value)
   }
 
-  return { period, selectedService, capacity, services, resources, filteredResources, totalStoragePercent, egressPercent, format }
+  // Loads on first use, and again when the organization or telemetry window changes
+  watch([() => orgStore.activeOrg?.id, period], fetchInfrastructure, { immediate: true })
+
+  return {
+    period, selectedService, capacity, services, resources, observations, loading, error,
+    filteredResources, totalStoragePercent, egressPercent, format, fetchInfrastructure,
+  }
 })

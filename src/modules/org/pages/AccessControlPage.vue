@@ -3,7 +3,7 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useOrgStore } from '../store/orgStore'
 import { useMemberStore, type OrgMember } from '../store/memberStore'
-import { permissionGroups, highImpactIds } from '../config/permissions'
+import { permissionGroups, highImpactIds, type PermissionGroup } from '../config/permissions'
 import MemberAvatar from '../components/member/MemberAvatar.vue'
 import MemberStatusBadge from '../components/member/MemberStatusBadge.vue'
 
@@ -37,12 +37,31 @@ const stats = computed(() => {
     }
 })
 
+const accessGroups = computed<PermissionGroup[]>(() => {
+    const groups = permissionGroups.map(g => ({ ...g, permissions: [...g.permissions] }))
+    const known = new Set(groups.flatMap(g => g.permissions.map(p => p.id)))
+
+    for (const id of memberStore.members.flatMap(m => m.permissions)) {
+        if (known.has(id)) continue
+        const serviceName = id.split(/[.:]/, 1)[0] ?? 'other'
+        let group = groups.find(g => g.service === serviceName)
+        if (!group) {
+            group = { service: serviceName, label: serviceName.toUpperCase(), permissions: [] }
+            groups.push(group)
+        }
+        group.permissions.push({ id, label: id, description: '' })
+        known.add(id)
+    }
+
+    return groups
+})
+
 const visibleGroups = computed(() =>
-    service.value === 'all' ? permissionGroups : permissionGroups.filter(g => g.service === service.value)
+    service.value === 'all' ? accessGroups.value : accessGroups.value.filter(g => g.service === service.value)
 )
 const colCount = computed(() => visibleGroups.value.reduce((n, g) => n + g.permissions.length, 0))
 const selectedLabel = computed(() =>
-    permissionGroups.flatMap(g => g.permissions).find(p => p.id === selectedPerm.value)?.label
+    accessGroups.value.flatMap(g => g.permissions).find(p => p.id === selectedPerm.value)?.label
 )
 
 const rows = computed(() => {
@@ -115,7 +134,7 @@ const cards = computed(() => [
                     <button type="button" @click="service = 'all'"
                         class="px-3 py-2 text-[10px] font-black uppercase tracking-widest border-2 transition-colors"
                         :class="service === 'all' ? 'bg-[#232f3e] text-[#ff9900] border-[#232f3e]' : 'bg-white text-[#545b64] border-[#eaeded] hover:border-[#232f3e]'">All</button>
-                    <button v-for="g in permissionGroups" :key="g.service" type="button" @click="service = g.service"
+                    <button v-for="g in accessGroups" :key="g.service" type="button" @click="service = g.service"
                         class="px-3 py-2 text-[10px] font-black uppercase tracking-widest border-2 transition-colors"
                         :class="service === g.service ? 'bg-[#232f3e] text-[#ff9900] border-[#232f3e]' : 'bg-white text-[#545b64] border-[#eaeded] hover:border-[#232f3e]'">
                         {{ g.service }}
@@ -134,6 +153,15 @@ const cards = computed(() => [
 
             <div v-if="memberStore.loading" class="px-8 py-14 text-center text-[10px] font-black uppercase tracking-widest text-[#879196]">
                 Loading access…
+            </div>
+
+            <div v-else-if="memberStore.error" class="px-8 py-12 text-center" role="alert">
+                <h3 class="text-sm font-black text-red-700 uppercase tracking-widest mb-2">Could not load access</h3>
+                <p class="text-xs font-bold text-[#545b64]">{{ memberStore.error }}</p>
+                <button type="button" @click="memberStore.fetchMembers()"
+                    class="mt-4 px-5 py-2 border-2 border-[#232f3e] text-[10px] font-black uppercase tracking-widest text-[#232f3e] hover:bg-[#232f3e] hover:text-white transition-colors">
+                    Try again
+                </button>
             </div>
 
             <div v-else class="overflow-x-auto">

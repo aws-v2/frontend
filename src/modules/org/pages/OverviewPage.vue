@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useOrganizationOverviewStore } from '../store/organizationOverview'
 
 const overview = useOrganizationOverviewStore()
-function percent(value: number) { return `${Math.min(100, Math.max(0, value)).toFixed(1)}%` }
+function percent(value: number) {
+  return Number.isFinite(value) ? `${Math.min(100, Math.max(0, value)).toFixed(1)}%` : '—'
+}
 function stateClass(state: string) { return state.toLowerCase().replace(/\s+/g, '-') }
+onMounted(() => overview.fetchOverview())
 </script>
 
 <template>
@@ -14,7 +18,7 @@ function stateClass(state: string) { return state.toLowerCase().replace(/\s+/g, 
     </header>
 
     <section class="identity-strip">
-      <div class="org-mark">N</div>
+      <div class="org-mark">{{ overview.organization.name.charAt(0) }}</div>
       <div class="identity-main"><strong>{{ overview.organization.legalName }}</strong><span>Facility {{ overview.organization.facilityReference }}</span></div>
       <div class="identity-meta"><small>VERIFICATION</small><b class="review">{{ overview.organization.verification }}</b></div>
       <div class="identity-meta"><small>NEXT FACILITY REVIEW</small><b>{{ overview.organization.facilityRenewsAt }}</b></div>
@@ -56,8 +60,11 @@ function stateClass(state: string) { return state.toLowerCase().replace(/\s+/g, 
         </section>
         <section class="panel governance-panel">
           <div class="panel-heading"><div><h2>Governance checkpoints</h2><p>Items that may affect facility review.</p></div></div>
-          <div class="checkpoint"><span class="checkpoint-icon warning">!</span><div><b>Company verification in review</b><small>Ensure registration and ownership documents are current.</small></div><button @click="$router.push('/org/settings')">Open</button></div>
-          <div class="checkpoint"><span class="checkpoint-icon">✓</span><div><b>Facility active</b><small>Next review: {{ overview.organization.facilityRenewsAt }}.</small></div><button @click="$router.push('/org/billing')">Details</button></div>
+          <div v-for="c in overview.checkpoints" :key="c.title" class="checkpoint">
+            <span class="checkpoint-icon" :class="c.tone">{{ c.tone === 'warning' ? '!' : '✓' }}</span>
+            <div><b>{{ c.title }}</b><small>{{ c.detail }}</small></div>
+            <button @click="$router.push(c.route)">{{ c.action }}</button>
+          </div>
         </section>
       </aside>
     </section>

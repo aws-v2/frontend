@@ -1,6 +1,7 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { allocationDefs } from '../config/allocationDefs'
+import { useOrgStore } from './orgStore'
 
 export interface Invoice {
   id: string
@@ -21,28 +22,150 @@ export interface UsageLine {
   color: string
 }
 
-export const useBillingStore = defineStore('org-billing', () => {
-  const currency = ref('KES')
-  const period = ref('December 2026')
-  const facility = ref({
-    name: 'Next Gen Gaming - Infrastructure Facility',
-    reference: 'SF-NGG-2026-001',
-    status: 'Active',
-    startsAt: '2026-12-01',
-    renewsAt: '2027-01-01',
+export interface BillingFacility {
+  name: string
+  reference: string
+  status: string
+  startsAt: string
+  renewsAt: string
+}
+
+export interface BillingAccount {
+  holder: string
+  reference: string
+  paymentTermsDays: number | null
+  contactEmail: string
+}
+
+interface BillingResponse {
+  currency: string
+  facility: BillingFacility
+  account: BillingAccount
+  usage: Omit<UsageLine, 'color'>[]
+  invoices: Invoice[]
+}
+
+const COLORS: Record<string, string> = {
+  cpu_hours: '#d89b16',
+  gpu_hours: '#b7791f',
+  storage_gb: '#64748b',
+  lambda_hours: '#0f766e',
+  network_gb: '#475569',
+}
+
+const API_URL = import.meta.env.VITE_API_URL ?? ''
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  // Change this if your app keeps the token somewhere else
+  const token = localStorage.getItem('token')
+  const res = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
   })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.message ?? `Request failed (${res.status})`)
+  }
+  return res
+}
 
-  const usage = ref<UsageLine[]>([
-    { key: 'cpu_hours', label: 'CPU hours', used: 4820, allocated: 10000, unit: 'h', amount: 9640, color: '#d89b16' },
-    { key: 'gpu_hours', label: 'GPU hours', used: 324, allocated: 1000, unit: 'h', amount: 48600, color: '#b7791f' },
-    { key: 'storage_gb', label: 'Storage', used: 680, allocated: 2000, unit: 'GB', amount: 6800, color: '#64748b' },
-  ])
+const monthLabel = (d: Date) => d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
 
-  const invoices = ref<Invoice[]>([
-    { id: 'inv-001', number: 'SER-2026-012', issueDate: '2026-12-01', dueDate: '2026-12-15', amount: 65040, status: 'Due' },
-    { id: 'inv-002', number: 'SER-2026-011', issueDate: '2026-11-01', dueDate: '2026-11-15', amount: 48200, status: 'Paid' },
-    { id: 'inv-003', number: 'SER-2026-010', issueDate: '2026-10-01', dueDate: '2026-10-15', amount: 39100, status: 'Paid' },
-  ])
+/** "December 2026" -> "2026-12" */
+const toPeriodParam = (label: string) => {
+  const d = new Date(`1 ${label}`)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+const emptyFacility = (): BillingFacility => ({ name: '', reference: '', status: '', startsAt: '', renewsAt: '' })
+const emptyAccount = (): BillingAccount => ({ holder: '', reference: '', paymentTermsDays: null, contactEmail: '' })
+
+export const useBillingStore = defineStore('org-billing', () => {
+  const orgStore = useOrgStore()
+
+  const currency = ref('KES')
+  const period = ref(monthLabel(new Date()))
+  const facility = ref<BillingFacility>(emptyFacility())
+  const account = ref<BillingAccount>(emptyAccount())
+  const usage = ref<UsageLine[]>([])
+  const invoices = ref<Invoice[]>([])
+  const loading = ref(false)
+  const error = ref<string | null>(null)
+
+  let latestRequest = 0
+  let loadedOrgId: string | null = null
+
+  const basePath = (orgId: string) => `/api/orgs/${encodeURIComponent(orgId)}/billing`
+
+  function clear() {
+    currency.value = 'KES'
+    facility.value = emptyFacility()
+    account.value = emptyAccount()
+    usage.value = []
+    invoices.value = []
+    loadedOrgId = null
+  }
+
+  async function fetchBilling() {
+    const requestId = ++latestRequest
+    const orgId = orgStore.activeOrg?.id
+    error.value = null
+
+    // Never show one organization's money under another's name
+    if (orgId !== loadedOrgId) clear()
+    if (!orgId) {
+      loading.value = false
+      return
+    }
+
+    loading.value = true
+    usage.value = []
+    try {
+      const res = await request(`${basePath(orgId)}?period=${toPeriodParam(period.value)}`)
+      const data: BillingResponse = await res.json()
+      if (requestId !== latestRequest) return
+
+      currency.value = data.currency
+      facility.value = data.facility
+      account.value = data.account
+      usage.value = data.usage.map(u => ({ ...u, color: COLORS[u.key] ?? '#64748b' }))
+      invoices.value = data.invoices
+      loadedOrgId = orgId
+    } catch (e) {
+      if (requestId !== latestRequest) return
+      error.value = e instanceof Error ? e.message : 'Could not load billing.'
+    } finally {
+      if (requestId === latestRequest) loading.value = false
+    }
+  }
+
+  function previousPeriod() {
+    const d = new Date(`1 ${period.value}`)
+    period.value = monthLabel(new Date(d.getFullYear(), d.getMonth() - 1, 1))
+  }
+
+  async function saveAccount(details: Pick<BillingAccount, 'holder' | 'contactEmail'>) {
+    const orgId = orgStore.activeOrg?.id
+    if (!orgId) return
+    const res = await request(`${basePath(orgId)}/account`, { method: 'PUT', body: JSON.stringify(details) })
+    const updated: BillingAccount = await res.json()
+    if (loadedOrgId === orgId) account.value = updated
+  }
+
+  async function downloadInvoice(invoice: Invoice) {
+    const orgId = orgStore.activeOrg?.id
+    if (!orgId) return
+    const res = await request(`${basePath(orgId)}/invoices/${encodeURIComponent(invoice.id)}/pdf`)
+    const url = URL.createObjectURL(await res.blob())
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${invoice.number}.pdf`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   const totalUsed = computed(() => usage.value.reduce((sum, item) => sum + item.amount, 0))
   const outstanding = computed(() => invoices.value
@@ -58,11 +181,6 @@ export const useBillingStore = defineStore('org-billing', () => {
     }).format(value)
   }
 
-  function updateInvoiceStatus(id: string, status: Invoice['status']) {
-    const invoice = invoices.value.find(item => item.id === id)
-    if (invoice) invoice.status = status
-  }
-
   // Keep allocationDefs available to billing UI for consistent resource terminology.
   const allocationLabels = computed(() =>
     allocationDefs.reduce<Record<string, string>>((result, item) => {
@@ -71,9 +189,12 @@ export const useBillingStore = defineStore('org-billing', () => {
     }, {}),
   )
 
+  // Loads on first use, and again when the organization or period changes
+  watch([() => orgStore.activeOrg?.id, period], fetchBilling, { immediate: true })
+
   return {
-    currency, period, facility, usage, invoices,
+    currency, period, facility, account, usage, invoices, loading, error,
     totalUsed, outstanding, paid, allocationLabels,
-    formatMoney, updateInvoiceStatus,
+    formatMoney, fetchBilling, previousPeriod, saveAccount, downloadInvoice,
   }
 })

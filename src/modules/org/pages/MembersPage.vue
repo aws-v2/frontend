@@ -60,7 +60,7 @@ const serviceStyles: Record<string, string> = {
     organization: 'bg-[#fff4e0] text-[#b36b00] border-[#ffd699]',
 }
 const chipStyle = (permission: string) =>
-    serviceStyles[permission.split('.')[0]] ?? 'bg-[#fafafa] text-[#545b64] border-[#eaeded]'
+    serviceStyles[permission.split(/[.:]/)[0] ?? ''] ?? 'bg-[#fafafa] text-[#545b64] border-[#eaeded]'
 
 const openMember = (m: OrgMember) =>
     router.push({ name: 'org-member-details', params: { memberId: m.id } })
@@ -152,6 +152,15 @@ const openMember = (m: OrgMember) =>
                     <div class="h-3 w-56 bg-[#eaeded] hidden md:block"></div>
                     <div class="h-3 w-24 bg-[#eaeded] ml-auto"></div>
                 </div>
+            </div>
+
+            <div v-else-if="memberStore.error" class="px-8 py-12 text-center" role="alert">
+                <h3 class="text-sm font-black text-red-700 uppercase tracking-widest mb-2">Could not load members</h3>
+                <p class="text-xs font-bold text-[#545b64]">{{ memberStore.error }}</p>
+                <button type="button" @click="memberStore.fetchMembers()"
+                    class="mt-4 px-5 py-2 border-2 border-[#232f3e] text-[10px] font-black uppercase tracking-widest text-[#232f3e] hover:bg-[#232f3e] hover:text-white transition-colors">
+                    Try again
+                </button>
             </div>
 
             <!-- Empty -->

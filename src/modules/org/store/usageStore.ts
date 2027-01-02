@@ -1,14 +1,21 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import type { FacilityKey } from '../config/facility'
+import { useOrgStore } from './orgStore'
 
 export interface UsageRecord { date: string; memberId: string; service: string; value: number }
 export interface TopResource { name: string; owner: string; service: string; share: number }
+export interface IdleResource { name: string; owner: string; note: string }
 
-export const usageMembers = [
-    { id: 'm-1', name: 'John' }, { id: 'm-2', name: 'Mike' },
-    { id: 'm-3', name: 'Sarah' }, { id: 'm-4', name: 'Grace' },
-]
+interface UsageResponse {
+    members: { id: string; name: string }[]
+    records: Record<FacilityKey, UsageRecord[]>
+    top: Record<FacilityKey, TopResource[]>
+    idle: Record<FacilityKey, IdleResource[]>
+}
+
+/** Filled from the API. Reactive so the page picks up changes. */
+export const usageMembers = reactive<{ id: string; name: string }[]>([])
 
 /** Storage is a level (GB held on a day). Everything else is consumed per day. */
 export const isLevel = (k: FacilityKey) => k === 'storage_gb'
@@ -16,98 +23,83 @@ export const isLevel = (k: FacilityKey) => k === 'storage_gb'
 export const dayKey = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
-/* ---------------- mock data ---------------- */
+/** Covers every range on the page, including the comparison period */
 const DAYS = 100
 
-const CFG: Record<FacilityKey, { rates: Record<string, number>; services: Record<string, number> }> = {
-    cpu_hours: { rates: { 'm-1': 110, 'm-2': 88, 'm-3': 37, 'm-4': 12 }, services: { VMs: 0.7, Databases: 0.2, 'ML projects': 0.1 } },
-    gpu_hours: { rates: { 'm-1': 9, 'm-2': 19 }, services: { 'GPU VMs': 0.75, 'ML projects': 0.25 } },
-    storage_gb: { rates: { 'm-1': 700, 'm-2': 400, 'm-3': 150, 'm-4': 60 }, services: { Buckets: 0.55, Databases: 0.3, 'VM disks': 0.15 } },
-    lambda_hours: { rates: { 'm-1': 3, 'm-2': 1 }, services: { Functions: 1 } },
-    network_gb: { rates: { 'm-1': 10, 'm-2': 3.7 }, services: { Buckets: 0.5, VMs: 0.3, Databases: 0.2 } },
-}
+const API_URL = import.meta.env.VITE_API_URL ?? ''
 
-const TOP: Record<FacilityKey, TopResource[]> = {
-    cpu_hours: [
-        { name: 'build-runner', owner: 'Mike', service: 'VMs', share: 0.22 },
-        { name: 'reporting-vm', owner: 'Sarah', service: 'VMs', share: 0.14 },
-        { name: 'staging-api', owner: 'Mike', service: 'VMs', share: 0.12 },
-        { name: 'nextgen-dev-db', owner: 'Mike', service: 'Databases', share: 0.1 },
-        { name: 'admin-bastion', owner: 'John', service: 'VMs', share: 0.09 },
-    ],
-    gpu_hours: [
-        { name: 'game-server-gpu-01', owner: 'Mike', service: 'GPU VMs', share: 0.5 },
-        { name: 'player-churn-model', owner: 'Mike', service: 'ML projects', share: 0.2 },
-        { name: 'training-gpu-02', owner: 'Mike', service: 'GPU VMs', share: 0.15 },
-        { name: 'research-gpu', owner: 'John', service: 'GPU VMs', share: 0.15 },
-    ],
-    storage_gb: [
-        { name: 'game-builds', owner: 'Mike', service: 'Buckets', share: 0.28 },
-        { name: 'nextgen-assets', owner: 'John', service: 'Buckets', share: 0.22 },
-        { name: 'nextgen-production-db', owner: 'Sarah', service: 'Databases', share: 0.15 },
-        { name: 'nextgen-dev-db', owner: 'Mike', service: 'Databases', share: 0.1 },
-        { name: 'nextgen-backups', owner: 'John', service: 'Buckets', share: 0.08 },
-    ],
-    lambda_hours: [
-        { name: 'matchmaking-fn', owner: 'Mike', service: 'Functions', share: 0.6 },
-        { name: 'leaderboard-sync', owner: 'John', service: 'Functions', share: 0.4 },
-    ],
-    network_gb: [
-        { name: 'game-builds', owner: 'Mike', service: 'Buckets', share: 0.4 },
-        { name: 'nextgen-assets', owner: 'John', service: 'Buckets', share: 0.35 },
-        { name: 'staging-api', owner: 'Mike', service: 'VMs', share: 0.25 },
-    ],
-}
-
-const IDLE: Record<FacilityKey, { name: string; owner: string; note: string }[]> = {
-    cpu_hours: [{ name: 'sandbox-vm', owner: 'Grace', note: 'under 2% CPU for 6 days, still running' }],
-    gpu_hours: [{ name: 'training-gpu-02', owner: 'Mike', note: 'no GPU load for 5 days, still running' }],
-    storage_gb: [], lambda_hours: [], network_gb: [],
-}
-
-const seeded = (seed: string) => {
-    let h = 0
-    for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0
-    return () => { h = (h * 1664525 + 1013904223) >>> 0; return h / 4294967296 }
-}
-
-const generate = (key: FacilityKey): UsageRecord[] => {
-    const { rates, services } = CFG[key]
-    const rnd = seeded('usage-' + key)
-    const out: UsageRecord[] = []
-    const today = new Date()
-    for (let i = DAYS - 1; i >= 0; i--) {
-        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)
-        const weekend = d.getDay() === 0 || d.getDay() === 6
-        for (const [memberId, rate] of Object.entries(rates)) {
-            const base = isLevel(key)
-                ? rate * (0.88 + (0.12 * (DAYS - 1 - i)) / (DAYS - 1)) + (rnd() - 0.5) * rate * 0.01
-                : rate * (0.65 + rnd() * 0.7) * (weekend ? 0.55 : 1)
-            for (const [service, share] of Object.entries(services))
-                out.push({ date: dayKey(d), memberId, service, value: +(base * share).toFixed(2) })
-        }
+async function api<T>(path: string): Promise<T> {
+    // Change this if your app keeps the token somewhere else
+    const token = localStorage.getItem('token')
+    const res = await fetch(`${API_URL}${path}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) {
+        const body = await res.json().catch(() => null)
+        throw new Error(body?.message ?? `Request failed (${res.status})`)
     }
-    return out
+    return res.json() as Promise<T>
 }
 
-const delay = (ms: number) => new Promise(r => setTimeout(r, ms))
+const emptyByKey = <T>(): Record<FacilityKey, T[]> =>
+    ({ cpu_hours: [], gpu_hours: [], storage_gb: [], lambda_hours: [], network_gb: [] })
 
 export const useUsageStore = defineStore('orgUsage', () => {
+    const orgStore = useOrgStore()
+
     const records = ref<Record<FacilityKey, UsageRecord[]> | null>(null)
+    const top = ref(emptyByKey<TopResource>())
+    const idle = ref(emptyByKey<IdleResource>())
     const loading = ref(false)
+    const error = ref<string | null>(null)
+
+    let latestRequest = 0
+    let loadedOrgId: string | null = null
+
+    function clear() {
+        records.value = null
+        top.value = emptyByKey<TopResource>()
+        idle.value = emptyByKey<IdleResource>()
+        usageMembers.splice(0)
+        loadedOrgId = null
+    }
 
     async function fetchUsage() {
+        const requestId = ++latestRequest
+        const orgId = orgStore.activeOrg?.id
+        error.value = null
+
+        // Never show one organization's usage under another's name
+        if (orgId !== loadedOrgId) clear()
+        if (!orgId) {
+            loading.value = false
+            return
+        }
+
         loading.value = true
         try {
-            // TODO: GET /api/orgs/:orgId/usage?resource=&from=&to=  (daily rows by member and service)
-            await delay(400)
-            records.value = Object.fromEntries(
-                (Object.keys(CFG) as FacilityKey[]).map(k => [k, generate(k)])
-            ) as Record<FacilityKey, UsageRecord[]>
+            const today = new Date()
+            const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DAYS - 1))
+            const query = new URLSearchParams({
+                from: dayKey(from),
+                to: dayKey(today),
+                tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            })
+            const data = await api<UsageResponse>(`/api/orgs/${encodeURIComponent(orgId)}/usage?${query}`)
+            if (requestId !== latestRequest) return
+
+            usageMembers.splice(0, usageMembers.length, ...data.members)
+            top.value = data.top
+            idle.value = data.idle
+            records.value = data.records
+            loadedOrgId = orgId
+        } catch (e) {
+            if (requestId !== latestRequest) return
+            error.value = e instanceof Error ? e.message : 'Could not load usage.'
         } finally {
-            loading.value = false
+            if (requestId === latestRequest) loading.value = false
         }
     }
 
-    return { records, loading, fetchUsage, top: TOP, idle: IDLE }
+    return { records, loading, error, fetchUsage, top, idle }
 })
